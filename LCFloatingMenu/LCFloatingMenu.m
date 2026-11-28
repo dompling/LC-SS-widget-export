@@ -2934,10 +2934,10 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         _panPreferences=FMSnapshot.values;
         // With Reduce Motion nothing follows the finger: a long enough pull
         // opens the drawer once it is let go.
-        BOOL capsule=FMOrbHandleIsCapsule();
-        BOOL adaptive=[self usesAdaptiveDrawer];
-        _panUsesDroplet=!adaptive && !capsule && BoolPref(@"orbDropletPull",NO) && !UIAccessibilityIsReduceMotionEnabled();
-        _panUsesMorph=!adaptive && capsule && !UIAccessibilityIsReduceMotionEnabled();
+        // Dragging only repositions the floating handle. Drawer presentation is
+        // tap-driven; do not stretch the bead or reveal the panel under the finger.
+        _panUsesDroplet=NO;
+        _panUsesMorph=NO;
         [self.orb.layer removeAllAnimations];
         UIView *glass=[self.orb viewWithTag:9202];
         [glass.layer.mask removeAnimationForKey:@"fm.droplet.return"];
@@ -3096,18 +3096,10 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
             if(open) [self commitDrawerOpen];
             [self settleDrawerMorphOpen:open velocity:inwardV/_morphTravel];
         } else {
-            // === 没有抽屉跟手（减少动态效果，或抽屉造不出来）：按松手时的拉动距离判断 ===
-            CGFloat pulled=_panOriginalLeft?(p.x-_panStartPoint.x):(_panStartPoint.x-p.x);
-            if(FMDrawerShouldOpenAfterPull(pulled,FMQuietPullDistance(FMOrbScale()),inwardV,finalVerticalDist,finalTotalDist)) {
-                if(!self.isOpen) {
-                    if(_dropletPanelPrepared) [self openDrawerFromDroplet];
-                    else [self toggle];
-                }
-            } else {
-                if(_dropletPanelPrepared) [self removePanel];
-                // 微珠没有动过，只恢复自动淡化
-                [self scheduleOrbFade];
-            }
+            // A drag is never an alternate way to open the drawer. Taps remain
+            // handled by the button's normal control event.
+            if(_dropletPanelPrepared) [self removePanel];
+            [self scheduleOrbFade];
         }
     } else if(g.state==UIGestureRecognizerStateCancelled || g.state==UIGestureRecognizerStateFailed) {
         _isPanning=NO;
@@ -3226,7 +3218,9 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     // One outline rebuild per display frame is all a drag can show; faster input than the
     // screen would only be thrown away.
     CGFloat maximum=UIScreen.mainScreen.maximumFramesPerSecond;
-    _morphFrameTick=maximum>90?1./maximum+.0005:1./60.+.0005;
+    // Do not add a safety margin to the frame interval: at ProMotion rates it
+    // can push a valid display callback past the gate and drop an entire frame.
+    _morphFrameTick=1./MAX(60,maximum>0?maximum:60);
     return YES;
 }
 // One frame of the morph. Everything that changes with progress is set here,
@@ -3247,7 +3241,10 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     BOOL changed=t!=_morphShownT || !clip.path;
     if(changed && (ends || !clip.path || _morphShownT<=1e-4)) {
         fresh=YES;
-    } else if(changed && CACurrentMediaTime()-_morphFrameAt>=_morphFrameTick) {
+    } else if(changed && (!_morphDragging || CACurrentMediaTime()-_morphFrameAt>=_morphFrameTick)) {
+        // A spring settle is already driven by CADisplayLink. Rebuild its outline on
+        // every displayed frame so the mask and panel transform never run at different
+        // effective rates; keep the throttle only for high-frequency finger input.
         fresh=YES;
     }
     if(fresh) {
@@ -3271,6 +3268,10 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     // Stretch about the docking wall: scaling about the center moves the wall
     // too, so the center slides back by half the added width.
     panel.transform=CGAffineTransformMakeScale(_morphScale*(along+owed),_morphScale);
+    // The custom shadow follows the morph outline, but its opacity must also
+    // collapse with the drawer. Leaving the captured panel shadow untouched
+    // creates a faint full-size ghost during the final frames of closing.
+    panel.layer.shadowOpacity=_morphShadow*FMSmooth(t/.5);
     CGFloat slide=(self.left?1:-1)*owed*CGRectGetWidth(glass.bounds)*_morphScale*.5;
     panel.center=CGPointMake(_morphRestCenter.x+_morphShift.x*(1-t)+slide,_morphRestCenter.y+_morphShift.y*(1-t));
     [CATransaction commit];
@@ -3289,7 +3290,10 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     }
     [panel viewWithTag:9204].alpha=FMSmooth((t-.1)/.5);
     self.dismissLayer.alpha=FMSmooth(t);
-    self.orb.alpha=_morphBeadAlpha*(1-FMSmooth(t/.3));
+    // The bead is replaced by the drawer while opening. On close, keep it
+    // fully hidden until finishDrawerMorph removes the panel; otherwise the
+    // bead fades in during the final morph frames and overlaps the still-visible shell.
+    self.orb.alpha=_morphOpening?_morphBeadAlpha*(1-FMSmooth(t/.3)):0;
 }
 // The drawer contents come in one after another, like the wloc dock icons:
 // the lowest first (within a row, the one nearest the wall first), then upward,
@@ -3470,10 +3474,12 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         [self finishDrawerMorph];
         return;
     }
-    // Opening is the dock's springy one (response .46 s, damping .68); closing is
-    // firmer (.40 s, .82) so it does not hang around after the bead is back.
-    _morphOmega=2*M_PI/(open?.46:.40);
-    _morphZeta=open?.68:.82;
+    // Keep the bead-to-drawer settle in step with the short, controlled
+    // UIKit-style entrance used by the drawer slide: quick arrival, one restrained
+    // rebound, and no long tail after the shell reaches its docking edge.
+    // Opening: response .36 s / damping .86. Closing: .32 s / .90.
+    _morphOmega=2*M_PI/(open?.36:.32);
+    _morphZeta=open?.86:.90;
     _morphTick=0;
     _morphElapsed=0;
     _panelDragLive=NO;
@@ -4306,11 +4312,7 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
         settingsHold.delegate=self; // yields to the scrub lens over the app rows
         [shadow addGestureRecognizer:settingsHold];
         shadow.accessibilityHint=@"长按打开微珠菜单设置";
-        // Dragging the drawer toward its docking edge closes it with the finger.
-        UIPanGestureRecognizer *edgePan=[[UIPanGestureRecognizer alloc] initWithTarget:self
-                                                                                action:@selector(panelPan:)];
-        edgePan.delegate=self;
-        [shadow addGestureRecognizer:edgePan];
+        // Drawer resizing/closing by drag is intentionally disabled.
     }
     BOOL night=FMMenuDark();
     UIColor *shadowTint=UIColor.blackColor;
