@@ -1,0 +1,76 @@
+name: Sync upstream into FloatingMenu optimization
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-floating-menu
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout optimization branch
+        uses: actions/checkout@v4
+        with:
+          ref: perf/lcfloatingmenu-animation-20261128
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream and merge safely
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/dompling/LC-SS-widget-export.git
+          git fetch upstream lcss-original
+          BEFORE="$(git rev-parse HEAD)"
+          UPSTREAM="$(git rev-parse upstream/lcss-original)"
+
+          if git merge-base --is-ancestor "$UPSTREAM" HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Optimization branch already contains upstream."
+            exit 0
+          fi
+
+          if ! git merge --no-edit --no-ff upstream/lcss-original; then
+            git merge --abort || true
+            echo "::error::Upstream changes conflict with local customization. No changes were pushed; manual review is required."
+            {
+              echo "## Upstream sync stopped"
+              echo "The upstream branch has new commits, but Git reported merge conflicts."
+              echo "No changes were pushed and the optimization branch remains unchanged."
+              echo "Review the conflict before retrying."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          AFTER="$(git rev-parse HEAD)"
+          if [[ "$AFTER" == "$BEFORE" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git push origin HEAD:perf/lcfloatingmenu-animation-20261128
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$UPSTREAM" >> "$GITHUB_OUTPUT"
+          echo "## Upstream synchronized" >> "$GITHUB_STEP_SUMMARY"
+          echo "Merged upstream commit: $UPSTREAM" >> "$GITHUB_STEP_SUMMARY"
+          echo "Optimization branch: perf/lcfloatingmenu-animation-20261128" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report no-op
+        if: steps.sync.outputs.changed == 'false'
+        run: |
+          echo "No upstream changes to merge." >> "$GITHUB_STEP_SUMMARY"
