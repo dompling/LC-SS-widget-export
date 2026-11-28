@@ -16,6 +16,9 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      commit_sha: ${{ steps.sync.outputs.commit_sha }}
     steps:
       - name: Checkout optimization branch
         uses: actions/checkout@v4
@@ -65,6 +68,7 @@ jobs:
 
           git push origin HEAD:perf/lcfloatingmenu-animation-20261128
           echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=$AFTER" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM" >> "$GITHUB_OUTPUT"
           echo "## Upstream synchronized" >> "$GITHUB_STEP_SUMMARY"
           echo "Merged upstream commit: $UPSTREAM" >> "$GITHUB_STEP_SUMMARY"
@@ -74,3 +78,35 @@ jobs:
         if: steps.sync.outputs.changed == 'false'
         run: |
           echo "No upstream changes to merge." >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout synchronized optimization branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.commit_sha }}
+
+      - name: Compile and verify iOS arm64 dylib
+        shell: bash
+        run: |
+          set -euo pipefail
+          LCOrbit/Build/build.sh dist/LCFloatingMenu.dylib
+          LCOrbit/Tests/verify.sh dist/LCFloatingMenu.dylib
+
+      - name: Upload verified dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: LCFloatingMenu-dylib-upstream-${{ github.run_number }}
+          path: dist/LCFloatingMenu.dylib
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build summary
+        run: |
+          echo "## Automatic build completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source commit: ${{ needs.sync.outputs.commit_sha }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "The verified dylib is available in this run's Artifacts." >> "$GITHUB_STEP_SUMMARY"
