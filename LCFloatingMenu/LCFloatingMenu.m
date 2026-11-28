@@ -2968,10 +2968,21 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         
         // 模式判定（将向内拉出与沿边缘上下滑动明确分离）：
         if(!_panIsRepositioning && !_panIsInwardPull) {
-            int intent=FMBeadPanIntent(inwardDist,verticalDist);
-            // The reposition branch below owns the compact moving capsule.
-            if(intent==FMBeadPanMove) _panIsRepositioning = YES;
-            else if(intent==FMBeadPanPull) _panIsInwardPull = YES;
+            if(!_panUsesDroplet && !_panUsesMorph) {
+                // Drawer presentation is tap-driven in this mode, so any clear
+                // horizontal movement (toward or away from the screen) is a
+                // reposition gesture. Previously only vertical movement selected
+                // this path; a direct horizontal drag was mistaken for a pull and
+                // left the docked handle stuck until the finger moved vertically.
+                CGFloat horizontalDist=fabs(p.x-_panStartPoint.x);
+                if(horizontalDist>=8 || verticalDist>=8)
+                    _panIsRepositioning=YES;
+            } else {
+                int intent=FMBeadPanIntent(inwardDist,verticalDist);
+                // The reposition branch below owns the compact moving capsule.
+                if(intent==FMBeadPanMove) _panIsRepositioning = YES;
+                else if(intent==FMBeadPanPull) _panIsInwardPull = YES;
+            }
         }
         
         // 在向内拉出过程中，若用户大幅垂直滑动，平滑切换为换位
