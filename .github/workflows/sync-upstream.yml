@@ -19,6 +19,7 @@ jobs:
     outputs:
       changed: ${{ steps.sync.outputs.changed }}
       commit_sha: ${{ steps.sync.outputs.commit_sha }}
+      version: ${{ steps.sync.outputs.version }}
     steps:
       - name: Checkout optimization branch
         uses: actions/checkout@v4
@@ -60,15 +61,25 @@ jobs:
             exit 1
           fi
 
-          AFTER="$(git rev-parse HEAD)"
-          if [[ "$AFTER" == "$BEFORE" ]]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          # Give every automatically published binary a strictly newer semantic
+          # version so installed clients can distinguish it from the previous build.
+          CURRENT_VERSION="$(sed -n 's/^#define FM_MENU_VERSION @"\([^"]*\)".*$/\1/p' LCFloatingMenu/LCFloatingMenu.m | head -n 1)"
+          [[ "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Invalid FM_MENU_VERSION: $CURRENT_VERSION"
+            exit 1
+          }
+          IFS=. read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
+          NEXT_PATCH=$((10#$PATCH + 1))
+          NEXT_VERSION="$MAJOR.$MINOR.$NEXT_PATCH"
+          sed -i "s/^#define FM_MENU_VERSION @\"$CURRENT_VERSION\"/#define FM_MENU_VERSION @\"$NEXT_VERSION\"/" LCFloatingMenu/LCFloatingMenu.m
+          git add LCFloatingMenu/LCFloatingMenu.m
+          git commit -m "chore: bump automatic release version to $NEXT_VERSION"
 
+          AFTER="$(git rev-parse HEAD)"
           git push origin HEAD:perf/lcfloatingmenu-animation-20261128
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "commit_sha=$AFTER" >> "$GITHUB_OUTPUT"
+          echo "version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM" >> "$GITHUB_OUTPUT"
           echo "## Upstream synchronized" >> "$GITHUB_STEP_SUMMARY"
           echo "Merged upstream commit: $UPSTREAM" >> "$GITHUB_STEP_SUMMARY"
@@ -84,6 +95,8 @@ jobs:
     if: needs.sync.outputs.changed == 'true'
     runs-on: macos-15
     timeout-minutes: 25
+    permissions:
+      contents: write
     steps:
       - name: Checkout synchronized optimization branch
         uses: actions/checkout@v4
@@ -105,8 +118,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Publish automatic update release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.sync.outputs.version }}"
+          COMMIT="${{ needs.sync.outputs.commit_sha }}"
+          BINARY="dist/LCFloatingMenu.dylib"
+          test -s "$BINARY"
+          NOTES="dist/latest-info.txt"
+          {
+            echo "FM_VERSION=$VERSION"
+            echo "FM_COMMIT=$COMMIT"
+            echo "FM_TAG=fm-latest"
+            echo
+            echo "Automatically built and verified from upstream synchronization."
+            echo "Source commit: $COMMIT"
+          } > "$NOTES"
+
+          if gh release view fm-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload fm-latest "$BINARY" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit fm-latest --repo "$GITHUB_REPOSITORY" \
+              --title "LCFloatingMenu latest ($VERSION)" \
+              --notes-file "$NOTES" --prerelease --latest=false
+          else
+            gh release create fm-latest "$BINARY" --repo "$GITHUB_REPOSITORY" \
+              --target "$COMMIT" --title "LCFloatingMenu latest ($VERSION)" \
+              --notes-file "$NOTES" --prerelease --latest=false
+          fi
+
       - name: Build summary
         run: |
-          echo "## Automatic build completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Automatic build and release completed" >> "$GITHUB_STEP_SUMMARY"
           echo "Source commit: ${{ needs.sync.outputs.commit_sha }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published version: ${{ needs.sync.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/fm-latest" >> "$GITHUB_STEP_SUMMARY"
           echo "The verified dylib is available in this run's Artifacts." >> "$GITHUB_STEP_SUMMARY"
