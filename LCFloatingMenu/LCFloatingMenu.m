@@ -3284,9 +3284,14 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     _popRevealed=reveal;
     if(reveal) _popStarted=YES;
     if(flipped) {
+        // Install the item animations while their common content container is
+        // still transparent. Revealing the container first lets Core Animation
+        // present one frame of the model-layer final state (all icons visible)
+        // before the backwards-filled pop animations take effect. This affects
+        // both staggered and simultaneous entrance modes.
+        [self popContent:reveal];
         for(UIView *child in FMGlassContent(glass).subviews)
             if(child.tag!=9217 && child.tag!=9231) child.alpha=_popStarted?1:0;
-        [self popContent:reveal];
     }
     [panel viewWithTag:9204].alpha=FMSmooth((t-.1)/.5);
     self.dismissLayer.alpha=FMSmooth(t);
@@ -3372,6 +3377,10 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         [self removePanel];
         return NO;
     }
+    // Hide app rows before the attached drawer can be composited. The staggered
+    // and simultaneous animations are installed before the content is revealed.
+    if(FMPopMode()!=2 && !UIAccessibilityIsReduceMotionEnabled())
+        [self setDrawerContentsHidden:YES inPanel:self.panel];
     _morphActive=YES;_morphDragging=YES;_morphOpening=YES;_morphFromBead=YES;
     _morphBeadAlpha=1;
     _popRevealed=NO;_popStarted=NO;
@@ -3447,7 +3456,9 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     // with no animation at all, making all three pop-in settings look alike.
     if(![self prepareDrawerMorph]) {
         if(!open) { [self draw]; return; }
-        // Land the drawer in its final state, then let the items pop in from it.
+        // Start from a genuinely empty drawer so the final app list cannot
+        // flash before the backwards-filled entrance animation is installed.
+        [self setDrawerContentsHidden:YES inPanel:self.panel];
         _morphOpening=YES;_morphTarget=1;_morphFromBead=NO;_morphActive=NO;
         _popRevealed=YES;_popStarted=YES;
         [self popContent:YES];
@@ -3455,6 +3466,10 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         return;
     }
     _morphFromBead=NO;
+    // Hide before the first display frame, not at the later reveal threshold.
+    // applyMorphProgress restores the content only after installing its animations.
+    if(open && FMPopMode()!=2 && !UIAccessibilityIsReduceMotionEnabled())
+        [self setDrawerContentsHidden:YES inPanel:self.panel];
     // Opening starts with the contents hidden; closing starts with them out.
     _popRevealed=!open;_popStarted=!open;
     [self.overlayView bringSubviewToFront:self.orb];
