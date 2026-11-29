@@ -5093,7 +5093,8 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
         }
     }
     self.page=@"apps";
-    self.isOpen=visible;
+    // Returning from Settings restores the docked orb; never reopen the drawer.
+    self.isOpen=NO;
     self.apps=InstalledAppsCached();
     if(visible) { [self rememberCurrentApp]; [self loadAppsScroll]; }
     FMLog(@"settings-close",FMHostUI()?@"lc-host-foreground":@"guest-foreground");
