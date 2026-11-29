@@ -12,10 +12,14 @@
 @interface LCOrbitPassThroughWindow : UIWindow @end
 @implementation LCOrbitPassThroughWindow
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if(!event || event.type==UIEventTypeTouches) {
+    UIView *target=[super hitTest:point withEvent:event];
+    // UIWindow receives hitTest queries even for touches that ultimately pass
+    // through to the active app. Only interactions that actually land on one
+    // of our overlay controls should wake the floating bead.
+    if(event && event.type==UIEventTypeTouches &&
+       target && target!=self && target!=self.rootViewController.view) {
         [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbitScreenTouchedNotification" object:nil];
     }
-    UIView *target=[super hitTest:point withEvent:event];
     return target==self || target==self.rootViewController.view?nil:target;
 }
 @end
