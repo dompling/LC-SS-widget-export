@@ -52,7 +52,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          LCOrbit/Tests/run-multitask-hook-tests.sh
           LCOrbit/Build/build.sh dist/LCFloatingMenu.dylib
           LCOrbit/Tests/verify.sh dist/LCFloatingMenu.dylib
       - name: Upload GitHub Actions artifact

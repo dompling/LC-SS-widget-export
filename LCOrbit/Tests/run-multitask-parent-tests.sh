@@ -12,7 +12,7 @@ signature='static UIViewController *HostingParentController('
 if signature in source:
     start=source.index(signature)
     parts.append(source[start:source.index('\n}',start)+2])
-start=source.index('static id InitWindow(')
+start=source.index('static void FinishWindowInit(')
 parts.append(source[start:source.index('\nstatic void Setup(',start)])
 Path(sys.argv[2]).write_text('\n'.join(parts))
 PY

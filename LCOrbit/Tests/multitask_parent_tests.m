@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 @interface OrbitResponder : NSObject
 @property(nonatomic,strong) OrbitResponder *nextResponder;
@@ -19,18 +20,21 @@
 static OrbitDock *HostDock;
 static UIViewController *ExpectedParent,*ReceivedParent;
 static NSUInteger Registrations,Failures,Assertions;
+static NSString *ReceivedScope,*RegisteredScope;
+static char InitializedWindowKey;
 @interface LCOrbitMultitask : NSObject @end
 @implementation LCOrbitMultitask
 + (BOOL)isEnabled { return NO; }
 + (void)didActivateWindow:(id)window { }
-+ (void)recordWindow:(id)window bundle:(NSString *)bundle container:(NSString *)container { Registrations++; }
++ (void)recordWindow:(id)window bundle:(NSString *)bundle container:(NSString *)container scope:(NSString *)scope { Registrations++; RegisteredScope=scope; }
 @end
 static id Dock(void) { return HostDock; }
 static BOOL Fullscreen(void) { return NO; }
 static void Activate(UIViewController *window,SEL selector) {}
 static void InstallFinalSceneHook(void) {}
 typedef id (*OrbitInitializer)(id __attribute__((ns_consumed)),SEL,id,id,id,id) __attribute__((ns_returns_retained));
-static IMP OriginalInit;
+typedef id (*OrbitScopedInitializer)(id __attribute__((ns_consumed)),SEL,id,id,id,id,id) __attribute__((ns_returns_retained));
+static IMP OriginalInit, OriginalScopedInit;
 
 // Native UIKit enforces this same containment rule after the view has been
 // added to LC's existing hosting view. The real production hook is under test.
@@ -40,6 +44,11 @@ static id NativeInit(id __attribute__((ns_consumed)) object,SEL selector,id titl
     if(ExpectedParent && parent!=ExpectedParent)
         @throw [NSException exceptionWithName:@"ContainmentMismatch" reason:@"child view controller should have the owning host parent" userInfo:nil];
     return object;
+}
+static id NativeScopedInit(id __attribute__((ns_consumed)) object,SEL selector,id title,id bundle,id container,id scope,id parent) __attribute__((ns_returns_retained));
+static id NativeScopedInit(id __attribute__((ns_consumed)) object,SEL selector,id title,id bundle,id container,id scope,id parent) {
+    ReceivedScope=scope;
+    return NativeInit(object,selector,title,bundle,container,parent);
 }
 #include "parent.inc"
 
@@ -54,7 +63,7 @@ static void Launch(UIViewController *requested) {
 }
 int main(void) {
     @autoreleasepool {
-        HostDock=[OrbitDock new];HostDock.windowHostingView=[UIView new];OriginalInit=(IMP)NativeInit;
+        HostDock=[OrbitDock new];HostDock.windowHostingView=[UIView new];OriginalInit=(IMP)NativeInit;OriginalScopedInit=(IMP)NativeScopedInit;
         UIViewController *host=[UIViewController new], *overlay=[UIViewController new];
         UIView *nested=[UIView new];nested.nextResponder=host;HostDock.windowHostingView.nextResponder=nested;
         ExpectedParent=host;Launch(overlay);
@@ -63,7 +72,15 @@ int main(void) {
         Expect(ReceivedParent==host,@"LC's normal correct parent is preserved");
         HostDock.windowHostingView.nextResponder=nil;ExpectedParent=nil;Launch(host);
         Expect(ReceivedParent==host,@"unattached hosting view preserves LC's requested parent");
-        Expect(Registrations==3,@"all successful windows are registered once");
+        Expect(Registrations==3,@"all successful legacy windows are registered once");
+        Expect(RegisteredScope==nil,@"legacy initializer does not invent a scope");
+        HostDock.windowHostingView.nextResponder=nested;ExpectedParent=host;
+        id scoped=InitScopedWindow([UIViewController alloc],NSSelectorFromString(@"initWindowName:bundleId:dataUUID:scope:rootVC:"),@"App",@"A.app",@"a",@"shared",overlay);
+        Expect(scoped!=nil && ReceivedParent==host,@"scoped initializer preserves containment");
+        Expect([ReceivedScope isEqual:@"shared"] && [RegisteredScope isEqual:@"shared"],@"scope reaches native initializer and registry");
+        Expect(Registrations==4,@"scoped window registered once");
+        FinishWindowInit(scoped,@"A.app",@"a",@"shared");
+        Expect(Registrations==4,@"delegating initializers do not duplicate registration");
         fprintf(stdout,"Multitask parent containment: %lu assertions, %lu failures\n",(unsigned long)Assertions,(unsigned long)Failures);
         return Failures?1:0;
     }
