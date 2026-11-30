@@ -328,6 +328,9 @@ static void FinishLaunch(NSUUID *token,NSNumber *pid,NSError *error) {
 }
 + (id)activeWindow { return [self isEnabled]?ActiveWindow:nil; }
 + (void)recordWindow:(id)window bundle:(NSString *)bundle container:(NSString *)container {
+    [self recordWindow:window bundle:bundle container:container scope:nil];
+}
++ (void)recordWindow:(id)window bundle:(NSString *)bundle container:(NSString *)container scope:(NSString *)scope {
     if(!window || !TaskPathComponent(bundle) || !TaskPathComponent(container)) return;
     if(!TaskWindows) TaskWindows=[NSMutableArray array];
     for(LCOrbitTaskWindow *entry in [TaskWindows copy]) {
@@ -340,7 +343,12 @@ static void FinishLaunch(NSUUID *token,NSNumber *pid,NSError *error) {
     if(!entry.folder) {
         Class utils=NSClassFromString(@"LCSharedUtils");
         SEL find=NSSelectorFromString(@"findBundleWithBundleId:isSharedAppOut:");
-        if([utils respondsToSelector:find]) {
+        SEL scopedFind=NSSelectorFromString(@"findBundleWithBundleId:scope:isSharedAppOut:");
+        if(scope.length && [utils respondsToSelector:scopedFind]) {
+            bool shared=false;
+            NSBundle *bundleInfo=((id(*)(id,SEL,id,id,bool*))objc_msgSend)(utils,scopedFind,bundle,scope,&shared);
+            entry.folder=CanonicalFolder(bundleInfo.bundlePath);
+        } else if([utils respondsToSelector:find]) {
             bool shared=false;
             NSBundle *bundleInfo=((id(*)(id,SEL,id,bool*))objc_msgSend)(utils,find,bundle,&shared);
             entry.folder=CanonicalFolder(bundleInfo.bundlePath);
@@ -567,6 +575,16 @@ static void FinishLaunch(NSUUID *token,NSNumber *pid,NSError *error) {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     if([defaults objectForKey:@"selected"] || [defaults objectForKey:@"selectedContainer"])
         return Fail(error,@"LC 中已有待处理的启动请求，请稍后再试。");
+    SEL scopedFind=NSSelectorFromString(@"findBundleWithBundleId:scope:isSharedAppOut:");
+    BOOL scoped=[sharedUtils respondsToSelector:scopedFind];
+    if(scoped) {
+        NSString *scope=[guest[@"shared"] boolValue]?@"shared":@"private";
+        bool shared=false;
+        id resolved=((id(*)(id,SEL,id,id,bool*))objc_msgSend)(sharedUtils,scopedFind,guest[@"path"],scope,&shared);
+        if(![CanonicalFolder(Call(resolved,@"bundlePath")) isEqual:CanonicalFolder(guest[@"folder"])])
+            return Fail(error,@"目标 App 作用域与 LC 解析结果不一致，未启动其他同名应用。");
+        [defaults setObject:scope forKey:@"selectedAppScope"];
+    }
     [defaults setBool:NO forKey:@"LCOpenSideStore"];
     [defaults removeObjectForKey:@"launchAppUrlScheme"];
     [defaults setObject:guest[@"path"] forKey:@"selected"];
@@ -581,6 +599,7 @@ static void FinishLaunch(NSUUID *token,NSNumber *pid,NSError *error) {
     if([[defaults stringForKey:@"selected"] isEqual:guest[@"path"]] &&
        [[defaults stringForKey:@"selectedContainer"] isEqual:guest[@"uuid"]]) {
         [defaults removeObjectForKey:@"selected"];[defaults removeObjectForKey:@"selectedContainer"];
+        if(scoped) [defaults removeObjectForKey:@"selectedAppScope"];
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         if(PendingLaunch==token) {

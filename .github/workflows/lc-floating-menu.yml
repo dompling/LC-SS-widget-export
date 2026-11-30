@@ -5,9 +5,15 @@ run-name: FloatingMenu ${{ github.ref_type == 'tag' && 'release' || 'build' }} -
 # A semantic-version tag is pushed only when a formal release is requested.
 on:
   push:
-    branches: [lcss-original, feat/uikit-guest-safe-area]
+    branches: [lcss-original, feat/uikit-guest-safe-area, feat/shortcut-bridge-compat]
     tags:
       - '*.*.*'
+    paths:
+      - 'LCFloatingMenu/**'
+      - 'LCOrbit/**'
+      - '.github/workflows/lc-floating-menu.yml'
+  pull_request:
+    branches: [lcss-original]
     paths:
       - 'LCFloatingMenu/**'
       - 'LCOrbit/**'
@@ -46,6 +52,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          LCOrbit/Tests/run-multitask-hook-tests.sh
           LCOrbit/Build/build.sh dist/LCFloatingMenu.dylib
           LCOrbit/Tests/verify.sh dist/LCFloatingMenu.dylib
       - name: Upload GitHub Actions artifact

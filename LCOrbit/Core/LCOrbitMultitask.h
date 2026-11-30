@@ -44,6 +44,7 @@ FOUNDATION_EXPORT NSString *const LCOrbitMultitaskConfigurationChangedNotificati
 + (NSArray *)windows;
 + (nullable id)activeWindow;
 + (void)recordWindow:(id)window bundle:(NSString *)bundle container:(NSString *)container;
++ (void)recordWindow:(id)window bundle:(NSString *)bundle container:(NSString *)container scope:(NSString *)scope;
 + (void)forgetWindow:(nullable id)window;
 + (void)didActivateWindow:(id)window;
 + (void)didHideWindow:(id)window;

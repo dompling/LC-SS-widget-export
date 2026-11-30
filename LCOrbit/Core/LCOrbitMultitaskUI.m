@@ -25,6 +25,19 @@ BOOL OrbitMethodMatches(Class cls, NSString *name, const char *result, NSArray<N
     }
     return YES;
 }
+// Independent of host version strings: both supported initializers may coexist.
+NSUInteger OrbitWindowInitializerCapabilities(Class cls) {
+    NSUInteger capabilities=0;
+    if(OrbitMethodMatches(cls,@"initWindowName:bundleId:dataUUID:rootVC:",@encode(id),@[@"@",@"@",@"@",@"@"])) capabilities|=1;
+    if(OrbitMethodMatches(cls,@"initWindowName:bundleId:dataUUID:scope:rootVC:",@encode(id),@[@"@",@"@",@"@",@"@",@"@"])) capabilities|=2;
+    return capabilities;
+}
+NSString *OrbitMethodMismatch(Class cls, NSString *name, const char *result, NSArray<NSString *> *arguments) {
+    if(OrbitMethodMatches(cls,name,result,arguments)) return nil;
+    Method method=cls?class_getInstanceMethod(cls,NSSelectorFromString(name)):NULL;
+    const char *actual=method?method_getTypeEncoding(method):NULL;
+    return [NSString stringWithFormat:@"%@.%@ expected %@ (%@), actual %@",cls?NSStringFromClass(cls):@"<missing class>",name,@(result),[arguments componentsJoinedByString:@", "],actual?@(actual):@"<missing>"];
+}
 // End of Foundation-only ABI guard.
 
 // These declarations describe existing selectors only. No LC classes or Swift
@@ -76,7 +89,8 @@ BOOL OrbitMethodMatches(Class cls, NSString *name, const char *result, NSArray<N
 static char SnapshotKey, ConstraintsKey, HostingPlacementKey, GeometryLogKey, ViewportReadyKey;
 static char UIKitSyncSignatureKey, UIKitSyncPendingKey;
 static Class WindowClass, DockClass;
-static IMP OriginalInit, OriginalSetup, OriginalVertical, OriginalFrame;
+static IMP OriginalInit, OriginalScopedInit, OriginalSetup, OriginalVertical, OriginalFrame;
+static char InitializedWindowKey;
 static IMP OriginalSafeArea, OriginalSettings, OriginalExit, OriginalInitialized;
 static IMP OriginalLayout, OriginalShowDock, OriginalShowHidden, OriginalToggleDock;
 static IMP OriginalBringToFront;
@@ -92,6 +106,8 @@ static IMP OriginalInitialSettings;
 static UIViewController *InitialSceneWindow;
 static void InstallFinalSceneHook(void);
 typedef id (*OrbitInitializer)(id __attribute__((ns_consumed)),SEL,id,id,id,id) __attribute__((ns_returns_retained));
+
+typedef id (*OrbitScopedInitializer)(id __attribute__((ns_consumed)),SEL,id,id,id,id,id) __attribute__((ns_returns_retained));
 
 static Class HostClass(NSString *name) {
     return NSClassFromString(name) ?: NSClassFromString([@"LiveContainerSwiftUI." stringByAppendingString:name]);
@@ -755,19 +771,26 @@ static void Activate(UIViewController *window,SEL selector) {
         NotifyReactivatedGuest(window);
     }
 }
+static void FinishWindowInit(UIViewController *window,NSString *bundle,NSString *container,NSString *scope) {
+    if(!window || objc_getAssociatedObject(window,&InitializedWindowKey)) return;
+    objc_setAssociatedObject(window,&InitializedWindowKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    InstallFinalSceneHook();
+    [LCOrbitMultitask recordWindow:window bundle:bundle container:container scope:scope];
+    if(Fullscreen()) Activate(window,NSSelectorFromString(@"orbit_activate"));
+    else if([LCOrbitMultitask isEnabled]) [LCOrbitMultitask didActivateWindow:window];
+}
 static id InitWindow(id __attribute__((ns_consumed)) self,SEL selector,NSString *name,NSString *bundle,NSString *container,UIViewController *root) __attribute__((ns_returns_retained));
 static id InitWindow(id __attribute__((ns_consumed)) self,SEL selector,NSString *name,NSString *bundle,NSString *container,UIViewController *root) {
-    // LCUtils reads keyWindow, which can temporarily be the floating menu's
-    // alert/settings window. LC adds the child view to its existing hosting
-    // container first, so containment must use that container's actual owner.
     root=HostingParentController(root);
     UIViewController *window=((OrbitInitializer)OriginalInit)(self,selector,name,bundle,container,root);
-    if(window) {
-        InstallFinalSceneHook();
-        [LCOrbitMultitask recordWindow:window bundle:bundle container:container];
-        if(Fullscreen()) Activate(window,NSSelectorFromString(@"orbit_activate"));
-        else if([LCOrbitMultitask isEnabled]) [LCOrbitMultitask didActivateWindow:window];
-    }
+    FinishWindowInit(window,bundle,container,nil);
+    return window;
+}
+static id InitScopedWindow(id __attribute__((ns_consumed)) self,SEL selector,NSString *name,NSString *bundle,NSString *container,NSString *scope,UIViewController *root) __attribute__((ns_returns_retained));
+static id InitScopedWindow(id __attribute__((ns_consumed)) self,SEL selector,NSString *name,NSString *bundle,NSString *container,NSString *scope,UIViewController *root) {
+    root=HostingParentController(root);
+    UIViewController *window=((OrbitScopedInitializer)OriginalScopedInit)(self,selector,name,bundle,container,scope,root);
+    FinishWindowInit(window,bundle,container,scope);
     return window;
 }
 static void Setup(UIViewController *window,SEL selector) {
@@ -1020,7 +1043,6 @@ static void PiPStarting(id manager,SEL selector,id controller) {
     DockClass=HostClass(@"MultitaskDockManager");
     Class sceneClass=HostClass(@"AppSceneViewController");
     NSArray *methods=@[
-        @[@"initWindowName:bundleId:dataUUID:rootVC:",@"@",@[@"@",@"@",@"@",@"@"]],
         @[@"setupDecoratedView",@"v",@[]],@[@"updateVerticalConstraints",@"v",@[]],
         @[@"minimizeWindow",@"v",@[]],
         @[@"updateOriginalFrame",@"v",@[]],@[@"appSceneVCWillActivateScene:",@"v",@[@"@"]],
@@ -1039,37 +1061,55 @@ static void PiPStarting(id manager,SEL selector,id controller) {
         @[@"setScaleRatio:",@"v",@[@(@encode(CGFloat))]],
         @[@"pidAvailableHandler",@"@?",@[]]];
     Class hostingClass=HostClass(@"VirtualWindowsHostView");
-    BOOL compatible=[WindowClass isSubclassOfClass:UIViewController.class] && sceneClass && DockClass &&
-        [hostingClass isSubclassOfClass:UIView.class] && OrbitMethodMatches(hostingClass,@"bringSubviewToFront:",@encode(void),@[@"@"]);
-    for(NSArray *method in methods)
-        compatible=compatible && OrbitMethodMatches(WindowClass,method[0],[method[1] UTF8String],method[2]);
+    NSMutableArray<NSString *> *issues=[NSMutableArray array];
+    void (^check)(Class,NSString *,NSString *,const char *,NSArray *)=^(Class cls,NSString *role,NSString *name,const char *result,NSArray *args) {
+        NSString *issue=OrbitMethodMismatch(cls,name,result,args);
+        if(issue) [issues addObject:[NSString stringWithFormat:@"%@: %@",role,issue]];
+    };
+    if(![WindowClass isSubclassOfClass:UIViewController.class]) [issues addObject:@"DecoratedAppSceneViewController missing or incompatible superclass"];
+    if(![hostingClass isSubclassOfClass:UIView.class]) [issues addObject:@"VirtualWindowsHostView missing or incompatible superclass"];
+    NSUInteger initializers=OrbitWindowInitializerCapabilities(WindowClass);
+    if(!initializers) {
+        check(WindowClass,@"window",@"initWindowName:bundleId:dataUUID:rootVC:",@encode(id),@[@"@",@"@",@"@",@"@"]);
+        check(WindowClass,@"window",@"initWindowName:bundleId:dataUUID:scope:rootVC:",@encode(id),@[@"@",@"@",@"@",@"@",@"@"]);
+    }
+    check(hostingClass,@"hosting",@"bringSubviewToFront:",@encode(void),@[@"@"]);
+    for(NSArray *method in methods) check(WindowClass,@"window",method[0],[method[1] UTF8String],method[2]);
     for(NSString *method in @[@"showDock",@"showDockFromHidden",@"toggleDockVisibility",@"hideDock"])
-        compatible=compatible && OrbitMethodMatches(DockClass,method,@encode(void),@[]);
-    compatible=compatible && OrbitMethodMatches(sceneClass,@"updateSettingsWithBlock:",@encode(void),@[@"@?"])
-        && OrbitMethodMatches(sceneClass,@"setUpAppPresenter",@encode(void),@[])
-        && OrbitMethodMatches(sceneClass,@"delegate",@encode(id),@[])
-        && OrbitMethodMatches(sceneClass,@"setScaleRatio:",@encode(void),@[@(@encode(CGFloat))])
-        && OrbitMethodMatches(sceneClass,@"contentView",@encode(id),@[])
-        && OrbitMethodMatches(sceneClass,@"presenter",@encode(id),@[])
-        && OrbitMethodMatches(sceneClass,@"isAppRunning",@encode(BOOL),@[]);
+        check(DockClass,@"dock",method,@encode(void),@[]);
+    check(sceneClass,@"scene",@"updateSettingsWithBlock:",@encode(void),@[@"@?"]);
+    check(sceneClass,@"scene",@"setUpAppPresenter",@encode(void),@[]);
+    check(sceneClass,@"scene",@"delegate",@encode(id),@[]);
+    check(sceneClass,@"scene",@"setScaleRatio:",@encode(void),@[@(@encode(CGFloat))]);
+    check(sceneClass,@"scene",@"contentView",@encode(id),@[]);
+    check(sceneClass,@"scene",@"presenter",@encode(id),@[]);
+    check(sceneClass,@"scene",@"isAppRunning",@encode(BOOL),@[]);
+    check(UIWindow.class,@"system",@"didAddSubview:",@encode(void),@[@"@"]);
     Class remoteClass=HostClass(@"FBScene");
-    // A real UIWindow callback catches Swift's deferred addSubview even if
-    // its internal showDock() call bypasses the Objective-C selector hook.
-    compatible=compatible && OrbitMethodMatches(UIWindow.class,@"didAddSubview:",@encode(void),@[@"@"]);
-    compatible=compatible && (OrbitMethodMatches(remoteClass,@"_performUpdateWithoutActivation:",@encode(void),@[@"@?"]) ||
-        OrbitMethodMatches(remoteClass,@"_performUpdateWithoutActivation:",@encode(void),@[@"@"]));
+    if(!OrbitMethodMatches(remoteClass,@"_performUpdateWithoutActivation:",@encode(void),@[@"@?"]) &&
+       !OrbitMethodMatches(remoteClass,@"_performUpdateWithoutActivation:",@encode(void),@[@"@"]))
+        check(remoteClass,@"FBScene",@"_performUpdateWithoutActivation:",@encode(void),@[@"@?"]);
     Class parametersClass=HostClass(@"FBSMutableSceneParameters");
-    compatible=compatible && (OrbitMethodMatches(parametersClass,@"updateSettingsWithBlock:",@encode(void),@[@"@?"]) ||
-        OrbitMethodMatches(parametersClass,@"updateSettingsWithBlock:",@encode(void),@[@"@"]));
-    if(!compatible || class_getInstanceMethod(WindowClass,NSSelectorFromString(@"orbit_activate")) ||
-       class_getInstanceMethod(WindowClass,NSSelectorFromString(@"orbit_setVisible:"))) {
-        if(error) *error=[NSError errorWithDomain:@"LCOrbitMultitask" code:1 userInfo:
-            @{NSLocalizedDescriptionKey:@"当前 LC 的多任务窗口接口不兼容，未启用全屏接管。"}];
+    if(!OrbitMethodMatches(parametersClass,@"updateSettingsWithBlock:",@encode(void),@[@"@?"]) &&
+       !OrbitMethodMatches(parametersClass,@"updateSettingsWithBlock:",@encode(void),@[@"@"]))
+        check(parametersClass,@"FBSMutableSceneParameters",@"updateSettingsWithBlock:",@encode(void),@[@"@?"]);
+    for(NSString *name in @[@"orbit_activate",@"orbit_setVisible:"])
+        if(WindowClass && class_getInstanceMethod(WindowClass,NSSelectorFromString(name)))
+            [issues addObject:[@"Existing hook: " stringByAppendingString:name]];
+    NSDictionary *report=@{@"initializerCapabilities":@(initializers),@"issues":issues,
+        @"hostVersion":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"unknown",
+        @"hostBuild":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"unknown",
+        @"systemVersion":UIDevice.currentDevice.systemVersion?:@"unknown"};
+    [LCOrbitLog appendEvent:@"multitask-host-compatibility" details:report kind:@"runtime"];
+    if(issues.count) {
+        NSString *detail=[NSString stringWithFormat:@"当前 LC 的多任务窗口接口不兼容，未启用全屏接管。\n%@\n完整诊断见微珠运行日志。",[issues componentsJoinedByString:@"\n"]];
+        if(error) *error=[NSError errorWithDomain:@"LCOrbitMultitask" code:1 userInfo:@{NSLocalizedDescriptionKey:detail}];
         return NO;
     }
     class_addMethod(WindowClass,NSSelectorFromString(@"orbit_setVisible:"),(IMP)SetVisible,"v@:B");
     class_addMethod(WindowClass,NSSelectorFromString(@"orbit_activate"),(IMP)Activate,"v@:");
-    Replace(WindowClass,@"initWindowName:bundleId:dataUUID:rootVC:",(IMP)InitWindow,&OriginalInit);
+    if(initializers&1) Replace(WindowClass,@"initWindowName:bundleId:dataUUID:rootVC:",(IMP)InitWindow,&OriginalInit);
+    if(initializers&2) Replace(WindowClass,@"initWindowName:bundleId:dataUUID:scope:rootVC:",(IMP)InitScopedWindow,&OriginalScopedInit);
     Replace(WindowClass,@"setupDecoratedView",(IMP)Setup,&OriginalSetup);
     Replace(WindowClass,@"updateVerticalConstraints",(IMP)Vertical,&OriginalVertical);
     Replace(WindowClass,@"updateMaximizedFrameWithSettings:",(IMP)Frame,&OriginalFrame);
