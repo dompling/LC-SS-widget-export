@@ -21,6 +21,8 @@ static void STInitializeDictionary(void);
 static BOOL STTranslationReady(void);
 static void STBootstrap(void);
 static BOOL STPreloadedBeforeLC = NO;
+static dispatch_once_t STInitialScanOnce;
+static void STScheduleInitialScan(void);
 
 static BOOL STIsBuiltInSideStore(void) {
     SEL selector = NSSelectorFromString(@"isSideStore");
@@ -148,6 +150,7 @@ static BOOL STTranslationReady(void) {
     if (!STIsBuiltInSideStore()) return NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ STInitializeDictionary(); });
+    if (STEnabled) STScheduleInitialScan();
     return STEnabled;
 }
 
@@ -278,6 +281,45 @@ static void STLocalizeViewTree(UIView *view) {
         STLocalizeViewTree(child);
     }
 }
+
+static void STLocalizeViewControllerChrome(UIViewController *controller) {
+    if (!controller) return;
+    UINavigationItem *navigation = controller.navigationItem;
+    if (navigation.title) navigation.title = STReplace(navigation.title);
+    if (controller.title) controller.title = STReplace(controller.title);
+    UITabBarItem *tab = controller.tabBarItem;
+    if (tab.title) tab.title = STReplace(tab.title);
+}
+
+static void STScanViewControllerTree(UIViewController *controller) {
+    if (!controller) return;
+    if (controller.isViewLoaded) {
+        STLocalizeViewTree(controller.view);
+        STLocalizeViewControllerChrome(controller);
+    }
+    for (UIViewController *child in controller.childViewControllers) {
+        STScanViewControllerTree(child);
+    }
+    UIViewController *presented = controller.presentedViewController;
+    if (presented) STScanViewControllerTree(presented);
+}
+
+static void STScanVisibleWindows(void) {
+    if (!STTranslationReady()) return;
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        STScanViewControllerTree(window.rootViewController);
+    }
+}
+
+static void STScheduleInitialScan(void) {
+    dispatch_once(&STInitialScanOnce, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            STScanVisibleWindows();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ STScanVisibleWindows(); });
+        });
+    });
+}
 typedef void (*STAwakeMethod)(id, SEL);
 static STAwakeMethod STOriginalLabelAwake = NULL;
 static void STHookLabelAwake(UILabel *self, SEL command) {
@@ -291,16 +333,20 @@ static void STHookCellAwake(UITableViewCell *self, SEL command) {
 }
 typedef void (*STControllerAppearanceMethod)(id, SEL, BOOL);
 static STControllerAppearanceMethod STOriginalViewWillAppear = NULL;
+static STControllerAppearanceMethod STOriginalViewDidAppear = NULL;
+
 static void STHookViewWillAppear(UIViewController *self, SEL command, BOOL animated) {
     STOriginalViewWillAppear(self, command, animated);
     if (!STTranslationReady() || !self.isViewLoaded) return;
     STLocalizeViewTree(self.view);
-    UINavigationItem *navigation = self.navigationItem;
-    if (navigation.title) navigation.title = STReplace(navigation.title);
-    if (self.title) self.title = STReplace(self.title);
-    // Static UITabBarItem titles can also bypass the setter during nib decode.
-    UITabBarItem *tab = self.tabBarItem;
-    if (tab.title) tab.title = STReplace(tab.title);
+    STLocalizeViewControllerChrome(self);
+}
+
+static void STHookViewDidAppear(UIViewController *self, SEL command, BOOL animated) {
+    STOriginalViewDidAppear(self, command, animated);
+    if (!STTranslationReady() || !self.isViewLoaded) return;
+    STLocalizeViewTree(self.view);
+    STLocalizeViewControllerChrome(self);
 }
 
 static BOOL STReplaceMethod(Class klass, SEL selector, IMP replacement, IMP *original) {
@@ -341,7 +387,7 @@ static BOOL STQueueSideStorePreload(void) {
     if (lstat(library.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return NO;
 
     NSString *file = [home stringByAppendingPathComponent:@"Library/preloadLibraries.txt"];
-    BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:file];
+    BOOL exists = [NSFileManager defaultManager] fileExistsAtPath:file];
     NSData *previousData = [NSData dataWithContentsOfFile:file];
     if (exists && !previousData) return NO;
     NSString *previous = previousData.length ?
@@ -416,7 +462,10 @@ static void STBootstrap(void) {
     BOOL appearanceHook = STReplaceMethod(UIViewController.class, @selector(viewWillAppear:),
                                         (IMP)STHookViewWillAppear,
                                         (IMP *)&STOriginalViewWillAppear);
+    BOOL didAppearHook = STReplaceMethod(UIViewController.class, @selector(viewDidAppear:),
+                    (IMP)STHookViewDidAppear,
+                    (IMP *)&STOriginalViewDidAppear);
     STInstallHostLaunchHook();
-    NSLog(@"[SideStoreTranslator] Hooks armed; earlyPreload=%d storyboard(label=%d cell=%d appearance=%d)",
-          STPreloadedBeforeLC, labelNibHook, cellNibHook, appearanceHook);
+    NSLog(@"[SideStoreTranslator] Hooks armed; earlyPreload=%d storyboard(label=%d cell=%d appearance=%d didAppear=%d)",
+          STPreloadedBeforeLC, labelNibHook, cellNibHook, appearanceHook, didAppearHook);
 }
