@@ -7,6 +7,11 @@ on:
     paths:
       - 'SideStoreTranslator/**'
       - '.github/workflows/sidestore-translator.yml'
+  pull_request:
+    branches: [feat/sidestore-translator]
+    paths:
+      - 'SideStoreTranslator/**'
+      - '.github/workflows/sidestore-translator.yml'
 
 permissions:
   contents: read
@@ -17,6 +22,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - name: Validate official keys and translation JSON
         shell: bash
         run: |
