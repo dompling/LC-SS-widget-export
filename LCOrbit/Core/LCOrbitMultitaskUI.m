@@ -51,6 +51,12 @@ NSDictionary *OrbitMethodFailure(Class cls, NSString *className, NSString *name,
     details[@"actualArguments"]=actual;
     return details;
 }
+BOOL OrbitLegacyFinalHookOmitted(BOOL legacySceneOS, Class remoteClass, NSDictionary *failure) {
+    return legacySceneOS && remoteClass &&
+        [failure[@"reason"] isEqual:@"missing-selector"] &&
+        [failure[@"selector"] isEqual:@"_performUpdateWithoutActivation:"] &&
+        !class_getInstanceMethod(remoteClass,NSSelectorFromString(@"hook__performUpdateWithoutActivation:"));
+}
 // End of Foundation-only ABI guard.
 
 // These declarations describe existing selectors only. No LC classes or Swift
@@ -114,6 +120,7 @@ static __weak UIView *NativeDockSurface;
 static char DockVisibilityKey;
 static IMP OriginalSceneSettings, OriginalPresenter;
 static IMP OriginalFinalSettings;
+static BOOL LegacyFinalHookOmitted;
 static IMP OriginalInitialSettings;
 static UIViewController *InitialSceneWindow;
 static void InstallFinalSceneHook(void);
@@ -956,7 +963,7 @@ static void Replace(Class cls,NSString *name,IMP replacement,IMP *original) {
     class_replaceMethod(cls,selector,replacement,method_getTypeEncoding(method));
 }
 static void InstallFinalSceneHook(void) {
-    if(OriginalFinalSettings) return;
+    if(LegacyFinalHookOmitted || OriginalFinalSettings) return;
     Class cls=HostClass(@"FBScene");
     // UIKitFixesInit swaps these methods when the first AppScene is created.
     // Installing on LC's original-method alias afterwards keeps our geometry
@@ -1096,8 +1103,19 @@ static void PiPStarting(id manager,SEL selector,id controller) {
     // its internal showDock() call bypasses the Objective-C selector hook.
     if(!failure)
         failure=OrbitMethodFailure(UIWindow.class,@"UIWindow",@"didAddSubview:",@encode(void),@[@"@"],nil);
-    if(!failure)
-        failure=OrbitMethodFailure(HostClass(@"FBScene"),@"FBScene",@"_performUpdateWithoutActivation:",@encode(void),@[@"@?"],@[@"@"]);
+    BOOL legacySceneOS=NO;
+    if(@available(iOS 18.0,*)) {} else if(@available(iOS 17.0,*)) legacySceneOS=YES;
+    BOOL omitFinalHook=NO;
+    if(!failure) {
+        Class remoteClass=HostClass(@"FBScene");
+        failure=OrbitMethodFailure(remoteClass,@"FBScene",@"_performUpdateWithoutActivation:",@encode(void),@[@"@?"],@[@"@"]);
+        if(OrbitLegacyFinalHookOmitted(legacySceneOS,remoteClass,failure)) {
+            // LC's iOS 17 presenter sends updates through this method. The
+            // AppScene and initial-settings hooks remain mandatory.
+            failure=OrbitMethodFailure(remoteClass,@"FBScene",@"updateSettingsWithBlock:",@encode(void),@[@"@?"],@[@"@"]);
+            omitFinalHook=!failure;
+        }
+    }
     Class parametersClass=HostClass(@"FBSMutableSceneParameters");
     if(!failure)
         failure=OrbitMethodFailure(parametersClass,@"FBSMutableSceneParameters",@"updateSettingsWithBlock:",@encode(void),@[@"@?"],@[@"@"]);
@@ -1112,6 +1130,9 @@ static void PiPStarting(id manager,SEL selector,id controller) {
             @{NSLocalizedDescriptionKey:@"当前 LC 的多任务窗口接口不兼容，未启用全屏接管。"}];
         return NO;
     }
+    LegacyFinalHookOmitted=omitFinalHook;
+    if(omitFinalHook)
+        [LCOrbitLog appendEvent:@"multitask-legacy-scene" details:@"iOS 17: final scene hook unavailable; using LC legacy updates" kind:@"runtime"];
     class_addMethod(WindowClass,NSSelectorFromString(@"orbit_setVisible:"),(IMP)SetVisible,"v@:B");
     class_addMethod(WindowClass,NSSelectorFromString(@"orbit_activate"),(IMP)Activate,"v@:");
     Replace(WindowClass,@"initWindowName:bundleId:dataUUID:rootVC:",(IMP)InitWindow,&OriginalInit);

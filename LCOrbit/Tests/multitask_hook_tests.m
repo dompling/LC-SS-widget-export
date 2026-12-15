@@ -7,6 +7,8 @@ extern NSDictionary *OrbitMethodFailure(Class cls, NSString *className, NSString
                                         const char *result, NSArray<NSString *> *arguments,
                                         NSArray<NSString *> *alternateArguments);
 
+extern BOOL OrbitLegacyFinalHookOmitted(BOOL legacySceneOS, Class remoteClass, NSDictionary *failure);
+
 @interface OrbitHookFixture : NSObject
 - (void)update:(id)value count:(uint32_t)count;
 - (BOOL)visible;
@@ -18,6 +20,13 @@ extern NSDictionary *OrbitMethodFailure(Class cls, NSString *className, NSString
 - (BOOL)visible { return YES; }
 - (void)acceptObject:(id)value {}
 - (void)acceptBlock:(void (^)(id))block {}
+@end
+
+@interface OrbitHookAliasFixture : OrbitHookFixture
+- (void)hook__performUpdateWithoutActivation:(id)value;
+@end
+@implementation OrbitHookAliasFixture
+- (void)hook__performUpdateWithoutActivation:(id)value {}
 @end
 
 int main(void) {
@@ -49,6 +58,15 @@ int main(void) {
         EXPECT(OrbitMethodFailure(cls,className,@"acceptBlock:",@encode(void),@[@"@?"],@[@"@"])==nil);
         NSDictionary *either=OrbitMethodFailure(cls,className,@"update:count:",@encode(void),@[@"@?"],@[@"@"]);
         EXPECT([either[@"expectedArguments"] isEqual:@[@[@"@?"],@[@"@"]]]);
+        NSDictionary *missingFinal=OrbitMethodFailure(cls,@"FBScene",@"_performUpdateWithoutActivation:",@encode(void),@[@"@?"],@[@"@"]);
+        EXPECT(OrbitLegacyFinalHookOmitted(YES,cls,missingFinal));
+        EXPECT(!OrbitLegacyFinalHookOmitted(NO,cls,missingFinal));
+        EXPECT(!OrbitLegacyFinalHookOmitted(YES,Nil,missingFinal));
+        EXPECT(!OrbitLegacyFinalHookOmitted(YES,cls,nil));
+        EXPECT(!OrbitLegacyFinalHookOmitted(YES,cls,wrongArg));
+        EXPECT(!OrbitLegacyFinalHookOmitted(YES,cls,@{@"reason":@"abi-mismatch",@"selector":@"_performUpdateWithoutActivation:"}));
+        EXPECT(!OrbitLegacyFinalHookOmitted(YES,cls,@{@"reason":@"missing-class",@"selector":@"_performUpdateWithoutActivation:"}));
+        EXPECT(!OrbitLegacyFinalHookOmitted(YES,OrbitHookAliasFixture.class,missingFinal));
         fprintf(stdout,"Multitask hook ABI tests: %u assertions, %u failures\n",assertions,failures);
         return failures?1:0;
     }
