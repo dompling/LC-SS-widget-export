@@ -108,6 +108,16 @@ int main(void) {
             [Defaults setObject:@[@"PrivateJIT.app"] forKey:@"test.favoritePaths"];
             Pin(menu,privateJIT);
             Check(menu.favorites.count==0,@"legacy JIT favorite can be removed after upgrade");
+            [Defaults setObject:@[@"private/PrivateJIT.app",@"shared/SharedJIT.app",
+                @"private/Same.app",@"shared/Same.app"] forKey:@"test.favoritePaths"];
+            Check(menu.favorites.count==4,@"four installed favorites occupy all four slots");
+            [NSFileManager.defaultManager removeItemAtPath:
+                [Root(YES) stringByAppendingPathComponent:@"SharedJIT.app"] error:nil];
+            Check(menu.favorites.count==3,@"uninstalled shared app is pruned from favorites on host inventory refresh");
+            Check(![menu.favorites containsObject:@"shared/SharedJIT.app"],@"removed app identity is removed from persisted favorites");
+            Pin(menu,Find(menu.visibleApps,NO,@"Hidden.app"));
+            Check(menu.favorites.count==4 && Notices==0,@"a slot freed by uninstall can immediately favorite another installed app");
+            Check(menu.unavailableFavorites.count==0,@"complete host inventory has no stale favorites after pruning");
             [Defaults setObject:@[@"a",@"b",@"c",@"d"] forKey:@"test.favoritePaths"];
             Pin(menu,sharedJIT);
             Check(menu.favorites.count==4 && Notices==1,@"existing four-favorite limit stays enforced");

@@ -4518,8 +4518,28 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     return sorted;
 }
 - (NSArray<NSString*> *)favorites {
-    NSArray *v=[HostDefaults() arrayForKey:Pref(@"favoritePaths")];
-    return [v isKindOfClass:NSArray.class]?v:@[];
+    NSArray *stored=[HostDefaults() arrayForKey:Pref(@"favoritePaths")];
+    if(![stored isKindOfClass:NSArray.class] || !stored.count) return @[];
+
+    // A Guest's inventory may be scoped/partial. Only the host can authoritatively
+    // reconcile favorites against the complete private + shared installed inventory.
+    if(!FMHostUI()) return stored;
+
+    NSMutableSet<NSString *> *installedKeys=[NSMutableSet set];
+    for(NSDictionary *app in InstalledAppsCached()) {
+        NSString *identity=FMAppKey(app);
+        NSString *path=app[@"path"];
+        if(identity.length) [installedKeys addObject:identity];
+        if([path isKindOfClass:NSString.class] && path.length) [installedKeys addObject:path];
+    }
+
+    NSMutableArray<NSString *> *valid=[NSMutableArray arrayWithCapacity:stored.count];
+    for(id key in stored) {
+        if([key isKindOfClass:NSString.class] && [installedKeys containsObject:key] &&
+           ![valid containsObject:key]) [valid addObject:key];
+    }
+    if(![valid isEqualToArray:stored]) SetPref(@"favoritePaths",valid);
+    return valid;
 }
 - (NSArray<NSString*> *)unavailableFavorites {
     // Guest inventories can be partial. Expose absent identities for explicit
