@@ -604,16 +604,22 @@ static UIWindow *OverviewWindow;
             CGRect frame=[card.preview convertRect:card.preview.bounds toView:poster.superview];
             if(!CGRectIsEmpty(frame) && isfinite(frame.origin.x) && isfinite(frame.origin.y)
                && isfinite(frame.size.width) && isfinite(frame.size.height)) {
-                poster.frame=frame;
-                poster.layer.cornerRadius=card.preview.layer.cornerRadius*fabs(card.transform.a);
+                if(!CGRectEqualToRect(poster.frame,frame))poster.frame=frame;
+                CGFloat posterRadius=card.preview.layer.cornerRadius*fabs(card.transform.a);
+                if(fabs(poster.layer.cornerRadius-posterRadius)>.01)poster.layer.cornerRadius=posterRadius;
                 CGFloat iconSize=MIN(94,MAX(44,MIN(frame.size.width,frame.size.height)*.30));
-                card.centerIcon.frame=CGRectMake((frame.size.width-iconSize)*.5,
-                                                 (frame.size.height-iconSize)*.5,
-                                                 iconSize,iconSize);
-                card.centerIcon.layer.cornerRadius=iconSize*.225;
+                CGRect iconFrame=CGRectMake((frame.size.width-iconSize)*.5,
+                                            (frame.size.height-iconSize)*.5,
+                                            iconSize,iconSize);
+                if(!CGRectEqualToRect(card.centerIcon.frame,iconFrame))card.centerIcon.frame=iconFrame;
+                CGFloat iconRadius=iconSize*.225;
+                if(fabs(card.centerIcon.layer.cornerRadius-iconRadius)>.01)
+                    card.centerIcon.layer.cornerRadius=iconRadius;
             }
-            poster.alpha=card.alpha*card.preview.alpha;
-            poster.hidden=card.hidden||card.preview.hidden;
+            CGFloat posterAlpha=card.alpha*card.preview.alpha;
+            if(fabs(poster.alpha-posterAlpha)>.001)poster.alpha=posterAlpha;
+            BOOL posterHidden=card.hidden||card.preview.hidden;
+            if(poster.hidden!=posterHidden)poster.hidden=posterHidden;
         }
         LCOrbitTaskPlacement *placement=card.placement;
         if(!placement)continue;
@@ -621,20 +627,28 @@ static UIWindow *OverviewWindow;
         CGSize source=placement.view.bounds.size;
         if(source.width<=0||source.height<=0||CGRectIsEmpty(frame))continue;
         CGFloat sx=frame.size.width/source.width,sy=frame.size.height/source.height;
-        placement.view.transform=CGAffineTransformMakeScale(sx,sy);
-        placement.view.center=CGPointMake(CGRectGetMidX(frame),CGRectGetMidY(frame));
+        CGAffineTransform viewTransform=CGAffineTransformMakeScale(sx,sy);
+        if(!CGAffineTransformEqualToTransform(placement.view.transform,viewTransform))
+            placement.view.transform=viewTransform;
+        CGPoint viewCenter=CGPointMake(CGRectGetMidX(frame),CGRectGetMidY(frame));
+        if(!CGPointEqualToPoint(placement.view.center,viewCenter))placement.view.center=viewCenter;
         CGFloat radius=card.preview.layer.cornerRadius/MAX(.01,sx)*fabs(card.transform.a);
-        placement.view.layer.cornerRadius=radius;
+        if(fabs(placement.view.layer.cornerRadius-radius)>.01)
+            placement.view.layer.cornerRadius=radius;
         CGRect shadowBounds=(CGRect){CGPointZero,source};
         if(!CGRectEqualToRect(placement.shadow.bounds,shadowBounds)||fabs(placement.shadowRadius-radius)>.5) {
             placement.shadow.bounds=shadowBounds;
             placement.shadowRadius=radius;
             placement.shadow.layer.shadowPath=[UIBezierPath bezierPathWithRoundedRect:shadowBounds cornerRadius:radius].CGPath;
         }
-        placement.shadow.transform=placement.view.transform;
-        placement.shadow.center=placement.view.center;
-        placement.shadow.layer.zPosition=placement.view.layer.zPosition-.01;
-        placement.shadow.alpha=placement.view.alpha;
+        if(!CGAffineTransformEqualToTransform(placement.shadow.transform,placement.view.transform))
+            placement.shadow.transform=placement.view.transform;
+        if(!CGPointEqualToPoint(placement.shadow.center,placement.view.center))
+            placement.shadow.center=placement.view.center;
+        CGFloat shadowZ=placement.view.layer.zPosition-.01;
+        if(placement.shadow.layer.zPosition!=shadowZ)placement.shadow.layer.zPosition=shadowZ;
+        if(fabs(placement.shadow.alpha-placement.view.alpha)>.001)
+            placement.shadow.alpha=placement.view.alpha;
     }
 }
 - (void)updateDeck {
@@ -676,12 +690,16 @@ static UIWindow *OverviewWindow;
         if(!self.gridPresentation&&card.index+1<self.cards.count)
             right=MIN(right,CGRectGetMinX(self.cards[card.index+1].frame)-5);
         CGFloat iconX=[card convertPoint:CGPointMake(left,0) fromView:self.pages].x;
-        card.icon.alpha=MAX(0,MIN(1,(right-left-16)/9));
-        card.icon.frame=CGRectMake(iconX,0,25,25);
+        CGFloat iconAlpha=MAX(0,MIN(1,(right-left-16)/9));
+        if(fabs(card.icon.alpha-iconAlpha)>.001)card.icon.alpha=iconAlpha;
+        CGRect iconFrame=CGRectMake(iconX,0,25,25);
+        if(!CGRectEqualToRect(card.icon.frame,iconFrame))card.icon.frame=iconFrame;
         CGFloat titleWidth=MAX(0,(right-left)/card.transform.a-33);
-        card.name.frame=CGRectMake(iconX+33,1,titleWidth,24);
+        CGRect titleFrame=CGRectMake(iconX+33,1,titleWidth,24);
+        if(!CGRectEqualToRect(card.name.frame,titleFrame))card.name.frame=titleFrame;
         CGFloat titleVisibility=self.gridPresentation?(titleWidth>=26):MAX(0,MIN(1,(titleWidth-48)/20));
-        card.name.alpha=titleVisibility*card.icon.alpha;
+        CGFloat titleAlpha=titleVisibility*card.icon.alpha;
+        if(fabs(card.name.alpha-titleAlpha)>.001)card.name.alpha=titleAlpha;
     }
 }
 - (void)selectPage:(NSUInteger)page {
