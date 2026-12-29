@@ -21,42 +21,153 @@ BOOL LCOrbitIsAppsBar(UINavigationBar *bar) {
     return bar.window && !bar.hidden && [bar.topItem.title isEqual:NSLocalizedString(@"lc.appList.myApps", nil)];
 }
 
+static char queueObserverKey;
+static void RefreshQueueButton(void);
+static __weak UINavigationItem *gQueueItem;
+static __weak UINavigationBar *gQueueBar;
+
+@interface LCOrbitQueueButton : UIButton
+@property(nonatomic,strong) UILabel *countLabel;
+@end
+@implementation LCOrbitQueueButton
+- (instancetype)init {
+    if ((self = [super initWithFrame:CGRectMake(0, 0, 40, 32)])) {
+        [self setImage:[UIImage systemImageNamed:@"arrow.triangle.2.circlepath"]
+              forState:UIControlStateNormal];
+        [self addTarget:self action:@selector(beginQueue)
+       forControlEvents:UIControlEventTouchUpInside];
+        _countLabel = [UILabel new];
+        _countLabel.backgroundColor = UIColor.systemRedColor;
+        _countLabel.textColor = UIColor.whiteColor;
+        _countLabel.font = [UIFont boldSystemFontOfSize:11];
+        _countLabel.textAlignment = NSTextAlignmentCenter;
+        _countLabel.layer.cornerRadius = 8;
+        _countLabel.clipsToBounds = YES;
+        _countLabel.adjustsFontSizeToFitWidth = YES;
+        [self addSubview:_countLabel];
+    }
+    return self;
+}
+- (CGSize)intrinsicContentSize { return CGSizeMake(40, 32); }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = MIN(28, MAX(16, self.countLabel.intrinsicContentSize.width + 6));
+    self.countLabel.frame = CGRectMake(CGRectGetWidth(self.bounds) - width, -2, width, 16);
+}
+- (void)beginQueue {
+    UINavigationBar *bar = gQueueBar;
+    if (!bar) return;
+    [LCOrbitUpdateInstall toggleBatch:bar];
+}
+@end
+
+@interface LCOrbitQueueBarObserver : NSObject
+@end
+@implementation LCOrbitQueueBarObserver
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    (void)path; (void)change; (void)context;
+    if (object != gQueueItem) return;
+    if (@available(iOS 16.0, *)) {
+        if ([(UINavigationItem *)object trailingItemGroups].count == 2) RefreshQueueButton();
+    }
+}
+@end
+
+static void RefreshQueueButton(void) {
+    UINavigationItem *item = gQueueItem;
+    if (!item) return;
+    if (@available(iOS 16.0, *)) {
+        NSArray<UIBarButtonItemGroup *> *groups = item.trailingItemGroups;
+        UIBarButtonItem *entry = objc_getAssociatedObject(item, &buttonKey);
+        UIBarButtonItemGroup *own = entry.buttonGroup;
+        BOOL attached = own && [groups containsObject:own] && own.barButtonItems.count == 1 &&
+            own.barButtonItems.firstObject == entry;
+        if (!LCOrbitIsAppsBar(gQueueBar)) {
+            if (attached) {
+                NSMutableArray *remaining = [groups mutableCopy];
+                [remaining removeObjectIdenticalTo:own];
+                [UIView performWithoutAnimation:^{ item.trailingItemGroups = remaining; }];
+            }
+            gQueueItem = nil;
+            return;
+        }
+        BOOL replace = NO;
+        if (@available(iOS 26.0, *)) {
+            replace = entry && ![((LCOrbitQueueButton *)entry.customView).countLabel.text
+                isEqualToString:@(updates.count).stringValue];
+        }
+        if (!attached) {
+            if (groups.count != 2 || item.rightBarButtonItems.count || item.pinnedTrailingGroup) return;
+            for (UIBarButtonItemGroup *group in groups)
+                if (group.hidden || group.representativeItem || group.barButtonItems.count != 1) return;
+        }
+        if (!entry || replace) {
+            entry = [[UIBarButtonItem alloc] initWithCustomView:[LCOrbitQueueButton new]];
+            if (@available(iOS 26.0, *)) {
+                if (updates.count) entry.badge = [UIBarButtonItemBadge badgeWithCount:updates.count];
+            }
+            objc_setAssociatedObject(item, &buttonKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!attached || replace) [UIView performWithoutAnimation:^{
+            if (attached) own.barButtonItems = @[entry];
+            else {
+                UIBarButtonItemGroup *pluginGroup = entry.buttonGroup ?: [entry creatingFixedGroup];
+                item.trailingItemGroups = [@[pluginGroup] arrayByAddingObjectsFromArray:groups];
+            }
+        }];
+        LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
+        if (@available(iOS 26.0, *)) button.countLabel.hidden = YES;
+        else button.countLabel.hidden = !updates.count;
+        BOOL busy = LCOrbitUpdateInstall.busy;
+        button.countLabel.text = @(updates.count).stringValue;
+        button.accessibilityLabel = updates.count ? @"一键更新" : @"立即检测";
+        button.accessibilityValue = busy ? @"更新中…" : (updates.count ? button.countLabel.text : nil);
+        [button setNeedsLayout];
+        button.enabled = busy || updates.count > 0;
+        CALayer *layer = button.imageView.layer;
+        if (!busy) [layer removeAnimationForKey:@"lcorbit.spin"];
+        else if (![layer animationForKey:@"lcorbit.spin"]) {
+            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            spin.toValue = @(2 * M_PI);
+            spin.duration = 1;
+            spin.repeatCount = HUGE_VALF;
+            [layer addAnimation:spin forKey:@"lcorbit.spin"];
+        }
+        return;
+    }
+    // iOS 15 fallback: 右侧 bar button
+    UIBarButtonItem *entry = objc_getAssociatedObject(item, &buttonKey);
+    if (!entry) {
+        LCOrbitQueueButton *button = [LCOrbitQueueButton new];
+        entry = [[UIBarButtonItem alloc] initWithCustomView:button];
+        objc_setAssociatedObject(item, &buttonKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
+    BOOL busy = LCOrbitUpdateInstall.busy;
+    button.countLabel.hidden = busy || !updates.count;
+    button.countLabel.text = updates.count > 99 ? @"99+" : @(updates.count).stringValue;
+    button.userInteractionEnabled = !busy;
+    button.enabled = busy || updates.count > 0;
+    if (item.rightBarButtonItems.count && ![item.rightBarButtonItems containsObject:entry])
+        item.rightBarButtonItems = [item.rightBarButtonItems arrayByAddingObject:entry];
+}
+
 static void UpdateToolbar(UINavigationBar *bar) {
     if (!LCOrbitIsAppsBar(bar)) return;
     [bars addObject:bar];
     UINavigationItem *item = bar.topItem;
-    UIBarButtonItem *entry = objc_getAssociatedObject(item, &buttonKey);
-    if (!entry) {
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.frame = CGRectMake(0, 0, 42, 42);
-        UILabel *count = [[UILabel alloc] initWithFrame:CGRectMake(24, 0, 21, 17)];
-        count.textColor = UIColor.whiteColor;
-        count.backgroundColor = UIColor.systemRedColor;
-        count.font = [UIFont boldSystemFontOfSize:11];
-        count.textAlignment = NSTextAlignmentCenter;
-        count.clipsToBounds = YES;
-        count.layer.cornerRadius = 8.5;
-        count.tag = 9026;
-        [button addSubview:count];
-        [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
-            UIView *view = action.sender;
-            while (view && ![view isKindOfClass:UINavigationBar.class]) view = view.superview;
-            if (view) [LCOrbitUpdateInstall toggleBatch:(UINavigationBar *)view];
-        }] forControlEvents:UIControlEventTouchUpInside];
-        entry = [[UIBarButtonItem alloc] initWithCustomView:button];
-        objc_setAssociatedObject(item, &buttonKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!item) return;
+    if (@available(iOS 16.0, *)) {
+        LCOrbitQueueBarObserver *observer = objc_getAssociatedObject(item, &queueObserverKey);
+        if (!observer) {
+            observer = [LCOrbitQueueBarObserver new];
+            objc_setAssociatedObject(item, &queueObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [item addObserver:observer forKeyPath:@"trailingItemGroups" options:0 context:NULL];
+        }
     }
-    UIButton *button = (UIButton *)entry.customView;
-    UILabel *count = [button viewWithTag:9026];
-    BOOL busy = LCOrbitUpdateInstall.busy;
-    count.hidden = busy || !updates.count;
-    count.text = updates.count > 99 ? @"99+" : @(updates.count).stringValue;
-    button.enabled = busy || updates.count;
-    button.accessibilityLabel = busy ? @"停止更新" : @"批量更新";
-    [button setImage:[UIImage systemImageNamed:busy ? @"stop.circle" : @"arrow.triangle.2.circlepath"]
-            forState:UIControlStateNormal];
-    if (item.rightBarButtonItems.count && ![item.rightBarButtonItems containsObject:entry])
-        item.rightBarButtonItems = [item.rightBarButtonItems arrayByAddingObject:entry];
+    gQueueBar = bar;
+    gQueueItem = item;
+    RefreshQueueButton();
 }
 
 @interface LCOrbitUpdateBadge : UIButton
