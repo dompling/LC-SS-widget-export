@@ -17,6 +17,7 @@ import sys
 root = Path(sys.argv[1])
 menu = (root / "LCFloatingMenu/LCFloatingMenu.m").read_text()
 pet = (root / "LCOrbit/Core/LCOrbitPetSettingsVC.m").read_text()
+pet += (root / "LCOrbit/Core/LCOrbitPetStoreVC.m").read_text()
 upd = (root / "LCOrbit/Core/LCOrbitUpdateSettingsVC.m").read_text()
 bak = (root / "LCOrbit/Core/LCOrbitBackupCenterVC.m").read_text()
 

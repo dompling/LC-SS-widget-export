@@ -27,6 +27,9 @@ FOUNDATION_EXPORT NSString *LCOrbitPopAnimationLabel(NSInteger mode);
 FOUNDATION_EXPORT NSArray<NSString *> *LCOrbitGlassMaterialOptions(void);
 FOUNDATION_EXPORT NSString *LCOrbitGlassMaterialLabel(BOOL clearGlass);
 
+FOUNDATION_EXPORT NSArray<NSString *> *LCOrbitDockExpandFormOptions(void);
+FOUNDATION_EXPORT NSString *LCOrbitDockExpandFormLabel(BOOL dockPetForm);
+
 FOUNDATION_EXPORT NSArray<NSString *> *LCOrbitGuestDiagnosticsOptions(void);
 FOUNDATION_EXPORT NSString *LCOrbitGuestDiagnosticsLabel(BOOL enabled);
 

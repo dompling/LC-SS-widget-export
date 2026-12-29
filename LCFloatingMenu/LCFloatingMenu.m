@@ -23,6 +23,8 @@
 #import "../LCOrbit/Core/LCOrbitSettingsPolicy.h"
 #import "../LCOrbit/Core/LCOrbitSettingsViews.h"
 #import "../LCOrbit/Core/LCOrbitPetSettingsVC.h"
+#import "../LCOrbit/Core/LCOrbitPetBeadView.h"
+#import "../LCOrbit/Core/LCOrbitMigration.h"
 #import "../LCOrbit/Core/LCOrbitUpdateSettingsVC.h"
 #import "../LCOrbit/Core/LCOrbitBackupCenterVC.h"
 #import <QuartzCore/QuartzCore.h>
@@ -2062,6 +2064,8 @@ static void FMPopItems(NSArray<NSDictionary *> *items,NSArray<UIView *> *divider
 @property(nonatomic,strong) id screenTouchObserver;
 @property(nonatomic,weak) UIView *orbUpdateLine;
 @property(nonatomic,assign) BOOL orbUpdateAvailable;
+@property(nonatomic,weak) LCOrbitPetBeadView *beadPet;
+@property(nonatomic,weak) LCOrbitPetBeadView *drawerPet;
 @property(nonatomic,assign) BOOL orbUpdateChecking;
 @property(nonatomic,strong) NSTimer *orbUpdateTimer;
 @property(nonatomic,copy) NSString *page;
@@ -2505,7 +2509,18 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
     [self.panel removeFromSuperview]; self.panel=nil;
     [self.dismissLayer removeFromSuperview]; self.dismissLayer=nil;
 }
+- (LCOrbitPetBeadView *)addPetToBead:(UIView *)bead left:(BOOL)left {
+    if(!LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) return nil;
+    LCOrbitPetBeadView *pet=[[LCOrbitPetBeadView alloc] initWithFrame:bead.bounds placement:LCOrbitPetPlacementBead];
+    pet.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    pet.onLeft=left;
+    pet.selfUpdateAvailable=self.orbUpdateAvailable;
+    [bead addSubview:pet];
+    return pet;
+}
 - (void)applyOrbUpdateIndicator {
+    self.beadPet.selfUpdateAvailable=self.orbUpdateAvailable;
+    self.drawerPet.selfUpdateAvailable=self.orbUpdateAvailable;
     UIView *line=self.orbUpdateLine;
     if(!line) return;
     BOOL redEnabled=BoolPref(@"autoCheckUpdate",YES) && BoolPref(@"redBreathingLight",YES);
@@ -2659,6 +2674,8 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
     bead.userInteractionEnabled=NO;
     bead.tag=9202;
     [button addSubview:bead];
+    self.beadPet=[self addPetToBead:bead left:self.left];
+    self.beadPet.hidden=self.isOpen;
     UIView *line=FMOrbLine(button.bounds, self.left);
     [bead addSubview:line];
     self.orbUpdateLine=line;
@@ -2859,6 +2876,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
 }
 
 - (void)pan:(UIPanGestureRecognizer *)g {
+    self.beadPet.dragging=g.state==UIGestureRecognizerStateBegan || g.state==UIGestureRecognizerStateChanged;
     // A gesture uses one configuration copy; raw touch events must not parse
     // the configuration file. Other UI events still take their own snapshots.
     if(g.state==UIGestureRecognizerStateBegan) _panPreferences=nil;
@@ -3237,6 +3255,15 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     [panel viewWithTag:9204].alpha=FMSmooth((t-.1)/.5);
     self.dismissLayer.alpha=FMSmooth(t);
     self.orb.alpha=_morphBeadAlpha*(1-FMSmooth(t/.3));
+    self.beadPet.hidden=t>=.3;
+    if(self.drawerPet) {
+        CGFloat amount=FMSmooth(t/.3);
+        self.drawerPet.alpha=amount;
+        self.drawerPet.hidden=amount==0;
+        CGPoint start=[self.orb convertPoint:CGPointMake(CGRectGetMidX(self.orb.bounds),CGRectGetMidY(self.orb.bounds)) toView:panel];
+        CGFloat travel=FMSmooth(t);
+        self.drawerPet.center=CGPointMake(start.x+(CGRectGetMidX(panel.bounds)-start.x)*travel,start.y*(1-travel));
+    }
 }
 // The drawer contents come in one after another, like the wloc dock icons:
 // the lowest first (within a row, the one nearest the wall first), then upward,
@@ -3352,6 +3379,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     drawer.hidden=NO;self.dismissLayer.hidden=NO;
     drawer.userInteractionEnabled=NO;self.dismissLayer.userInteractionEnabled=NO;
     self.orb.alpha=0;self.orb.userInteractionEnabled=NO;
+    self.beadPet.hidden=YES;
     if(instant) {
         self.dismissLayer.alpha=1;
         [self finishDrawerMorph];
@@ -4338,6 +4366,15 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     }
     [self.overlayView addSubview:shadow];
     self.panel=shadow;
+    if(small && LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetOnDrawer) {
+        CGFloat side=MIN(pw,[LCOrbitPetBeadView preferredCapSideForCurrentPetSize]);
+        LCOrbitPetBeadView *cap=[[LCOrbitPetBeadView alloc] initWithFrame:CGRectMake((pw-side)/2,-side/2,side,side)
+                                                                placement:LCOrbitPetPlacementDrawerCap];
+        cap.onLeft=self.left;
+        cap.selfUpdateAvailable=self.orbUpdateAvailable;
+        [shadow addSubview:cap];
+        self.drawerPet=cap;
+    }
     // Never reposition the bead when opening a compact drawer.
     // drawOrb uses the saved orbY/onLeft values on both open and close;
     // mutating its center here caused the handle to jump every time.
@@ -5030,6 +5067,7 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     body.layer.shadowOffset=CGSizeMake(0,1);
     FMApplySideNotch(glass,body.layer,left,YES,YES);
     FMAddOrbCapsule(glass,left);
+    [self addPetToBead:glass left:left];
     [body addSubview:glass];
     UIView *line=FMOrbLine(body.bounds, left);
     [glass addSubview:line];
@@ -5939,6 +5977,7 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     SetPref(@"orbGlowColor",@"#3899FF");
     SetPref(@"roundedTop",@YES);SetPref(@"previewFollowsMode",@YES);
     SetPref(@"glassTint",@(0));SetPref(@"clearGlass",@NO);
+    SetPref(@"dockPetForm",@NO);
 }
 
 - (void)pinApp:(UIControl *)button {
@@ -8983,6 +9022,8 @@ static UIView *FMDockCard(UIStackView *rows) {
 }
 - (void)addTrayRows:(UIStackView *)rows {
     FMDockGroup group=FMDockGroupTray;
+    [self add:[self valueRow:@"展开形态" items:LCOrbitDockExpandFormOptions() key:@"dockPetForm" selected:BoolPref(@"dockPetForm",NO)?1:0]
+           to:rows group:group when:FMDockWhenAlways];
     [self add:[self switchRow:@"精简模式（单列图标）" key:@"compactMode" defaultValue:NO] to:rows group:group when:FMDockWhenAlways];
     [self add:[self switchRow:@"图标玻璃底座" key:@"iconFrame" defaultValue:NO] to:rows group:group when:FMDockWhenCompact];
     [self add:[self switchRow:@"上方常规圆角" key:@"roundedTop" defaultValue:YES] to:rows group:group when:FMDockWhenAlways];

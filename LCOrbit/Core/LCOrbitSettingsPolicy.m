@@ -82,6 +82,14 @@ NSString *LCOrbitGlassMaterialLabel(BOOL clearGlass) {
     return clearGlass ? @"透明玻璃" : @"标准玻璃";
 }
 
+NSArray<NSString *> *LCOrbitDockExpandFormOptions(void) {
+    return @[@"微珠", @"宠物"];
+}
+
+NSString *LCOrbitDockExpandFormLabel(BOOL dockPetForm) {
+    return dockPetForm ? @"宠物" : @"微珠";
+}
+
 NSArray<NSString *> *LCOrbitGuestDiagnosticsOptions(void) {
     return @[@"关闭", @"记录"];
 }

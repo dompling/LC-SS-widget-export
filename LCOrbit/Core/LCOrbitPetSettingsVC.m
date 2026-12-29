@@ -1,8 +1,12 @@
 #import "LCOrbitPetSettingsVC.h"
 #import "LCOrbitSettingsPolicy.h"
-#import "LCOrbitStorage.h"
+#import "LCOrbitMigration.h"
+#import "LCOrbitPetGalleryVC.h"
+#import "LCOrbitPetStoreVC.h"
+#import "LCOrbitPetCatalog.h"
+#import "LCOrbitPetRuntime.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-static NSString *const kPetSelectedIdKey    = @"LCFloatingMenu.petSelectedId";
 static NSString *const kPetSelectedNameKey  = @"LCFloatingMenu.petSelectedName";
 static NSString *const kPetCustomURLKey     = @"LCFloatingMenu.petCustomURL";
 static NSString *const kPetSizeKey          = @"LCFloatingMenu.petSize";
@@ -21,163 +25,37 @@ static NSString *ReadPetString(NSString *key) {
     return [obj isKindOfClass:NSString.class] ? obj : @"";
 }
 
-@interface LCOrbitPetGalleryVC ()
-@property(nonatomic,strong) LCOrbitSettingsTheme *theme;
-@property(nonatomic,strong) UIScrollView *scroll;
-@property(nonatomic,strong) UIStackView *stack;
-@end
+NSArray<NSString *> *LCOrbitPetStoreSources(void) {
+    return @[@"Codex Pets", @"Clawd 官方"];
+}
 
-@implementation LCOrbitPetGalleryVC
+static NSString *const kPetBookmarkKey = @"LCFloatingMenu.petFolderBookmark";
+static NSURL *petFolderScope;
 
-- (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme {
-    if ((self = [super initWithNibName:nil bundle:nil])) {
-        _theme = theme;
+void LCOrbitRestorePetStorageAccess(void) {
+    if (petFolderScope || !LCOrbitModulesEnabled()) return;
+    NSString *encoded = ReadPetString(kPetBookmarkKey);
+    if (!encoded.length) return;
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+    if (!data.length) return;
+    BOOL stale = NO;
+    NSURL *folder = [NSURL URLByResolvingBookmarkData:data options:NSURLBookmarkResolutionWithoutUI
+        relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+    if (![folder startAccessingSecurityScopedResource]) return;
+    petFolderScope = folder;
+    LCOrbitPreferences *prefs = [LCOrbitStorage preferences];
+    NSString *path = [folder.path stringByAppendingPathComponent:@"LCOrbitPets"];
+    if (![path isEqual:ReadPetString(kPetStoragePathKey)]) [prefs setObject:path forKey:kPetStoragePathKey];
+    if (stale) {
+        NSData *fresh = [folder bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
+            includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+        if (fresh) [prefs setObject:[fresh base64EncodedStringWithOptions:0] forKey:kPetBookmarkKey];
     }
-    return self;
+    [prefs synchronize];
 }
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"宠物形象";
-    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    self.view.backgroundColor = self.theme.background;
-    UIStackView *stack = nil;
-    self.scroll = [LCOrbitSettingsViews attachScrollStack:&stack toView:self.view];
-    self.stack = stack;
-    [self rebuild];
-}
-
-- (void)updateSettingsTheme:(LCOrbitSettingsTheme *)theme {
-    self.theme = theme;
-    if (self.isViewLoaded) {
-        self.view.backgroundColor = theme.background;
-        [self rebuild];
-    }
-}
-
-- (void)openStore {
-    LCOrbitPetDownloadVC *store = [[LCOrbitPetDownloadVC alloc] initWithTheme:self.theme];
-    [self.navigationController pushViewController:store animated:YES];
-}
-
-- (void)rebuild {
-    if (!self.stack) return;
-    for (UIView *sub in [self.stack.arrangedSubviews copy]) {
-        [self.stack removeArrangedSubview:sub];
-        [sub removeFromSuperview];
-    }
-    UIControl *emptyRow = [LCOrbitSettingsViews rowWithTitle:@"还没有已下载的形象"
-                                                       value:nil
-                                                      symbol:nil
-                                                  badgeColor:nil
-                                                 destructive:NO
-                                                 showChevron:NO
-                                                       theme:self.theme
-                                                      target:nil
-                                                      action:NULL];
-    for (UIView *child in emptyRow.subviews) {
-        if ([child isKindOfClass:UILabel.class]) {
-            ((UILabel *)child).textColor = self.theme.secondary;
-        }
-    }
-    UIView *downloadedCard = [LCOrbitSettingsViews groupedCardWithRows:@[emptyRow] indent:16 theme:self.theme];
-    if (downloadedCard) {
-        [self.stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"已下载"
-                                                                       card:downloadedCard
-                                                                      theme:self.theme]];
-    }
-
-    UIControl *storeRow = [LCOrbitSettingsViews rowWithTitle:@"主题商店"
-                                                       value:nil
-                                                      symbol:@"paintpalette.fill"
-                                                  badgeColor:[UIColor colorWithRed:1 green:45/255.0 blue:85/255.0 alpha:1]
-                                                 destructive:NO
-                                                 showChevron:YES
-                                                       theme:self.theme
-                                                      target:self
-                                                      action:@selector(openStore)];
-    UIView *storeCard = [LCOrbitSettingsViews groupedCardWithRows:@[storeRow] indent:58 theme:self.theme];
-    if (storeCard) [self.stack addArrangedSubview:storeCard];
-}
-
-@end
-
-@interface LCOrbitPetDownloadVC ()
-@property(nonatomic,strong) LCOrbitSettingsTheme *theme;
-@property(nonatomic,strong) UIScrollView *scroll;
-@property(nonatomic,strong) UIStackView *stack;
-@property(nonatomic,assign) NSInteger sourceIndex;
-@end
-
-@implementation LCOrbitPetDownloadVC
-
-- (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme {
-    if ((self = [super initWithNibName:nil bundle:nil])) {
-        _theme = theme;
-        _sourceIndex = 0;
-    }
-    return self;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"主题商店";
-    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    self.view.backgroundColor = self.theme.background;
-    UIStackView *stack = nil;
-    self.scroll = [LCOrbitSettingsViews attachScrollStack:&stack toView:self.view];
-    self.stack = stack;
-    [self rebuild];
-}
-
-- (void)updateSettingsTheme:(LCOrbitSettingsTheme *)theme {
-    self.theme = theme;
-    if (self.isViewLoaded) {
-        self.view.backgroundColor = theme.background;
-        [self rebuild];
-    }
-}
-
-- (void)sourceChanged:(UISegmentedControl *)control {
-    self.sourceIndex = control.selectedSegmentIndex;
-    [self rebuild];
-}
-
-- (void)rebuild {
-    if (!self.stack) return;
-    for (UIView *sub in [self.stack.arrangedSubviews copy]) {
-        [self.stack removeArrangedSubview:sub];
-        [sub removeFromSuperview];
-    }
-    // Reason: Only Codex Pets and Clawd official sources are allowed per spec.
-    UISegmentedControl *sources = [[UISegmentedControl alloc] initWithItems:@[@"Codex Pets", @"Clawd 官方"]];
-    sources.selectedSegmentIndex = self.sourceIndex;
-    [sources addTarget:self action:@selector(sourceChanged:) forControlEvents:UIControlEventValueChanged];
-    [sources.heightAnchor constraintEqualToConstant:34].active = YES;
-    [self.stack addArrangedSubview:sources];
-
-    NSString *sourceName = self.sourceIndex == 0 ? @"Codex Pets" : @"Clawd 官方";
-    UIControl *placeholder = [LCOrbitSettingsViews rowWithTitle:[sourceName stringByAppendingString:@" 清单待接入"]
-                                                          value:nil
-                                                         symbol:nil
-                                                     badgeColor:nil
-                                                    destructive:NO
-                                                    showChevron:NO
-                                                          theme:self.theme
-                                                         target:nil
-                                                         action:NULL];
-    for (UIView *child in placeholder.subviews) {
-        if ([child isKindOfClass:UILabel.class]) {
-            ((UILabel *)child).textColor = self.theme.secondary;
-        }
-    }
-    UIView *card = [LCOrbitSettingsViews groupedCardWithRows:@[placeholder] indent:16 theme:self.theme];
-    if (card) [self.stack addArrangedSubview:card];
-}
-
-@end
-
-@interface LCOrbitPetSettingsVC ()
+@interface LCOrbitPetSettingsVC () <UIDocumentPickerDelegate>
+@property(nonatomic,strong) LCOrbitPetCatalog *catalog;
 @property(nonatomic,strong) LCOrbitSettingsTheme *theme;
 @property(nonatomic,strong) UIScrollView *scroll;
 @property(nonatomic,strong) UIStackView *stack;
@@ -193,21 +71,22 @@ static NSString *ReadPetString(NSString *key) {
 }
 
 + (void)resetPetPreferencesOnly {
-    // Reason: Reset only pet-layer keys; leave bead geometry and downloaded files untouched.
+    if (!LCOrbitModulesEnabled()) return;
     LCOrbitPreferences *prefs = [LCOrbitStorage preferences];
-    [prefs setObject:nil forKey:kPetSelectedIdKey];
-    [prefs setObject:nil forKey:kPetSelectedNameKey];
     [prefs setObject:nil forKey:kPetCustomURLKey];
     [prefs setObject:@85 forKey:kPetSizeKey];
     [prefs setObject:@20 forKey:kPetDockedAlphaKey];
     [prefs setObject:@10 forKey:kPetHideDelayKey];
     [prefs setObject:@5 forKey:kPetPeekIntervalKey];
-    [prefs setObject:nil forKey:kPetStoragePathKey];
     [prefs synchronize];
+    [[LCOrbitPetRuntime sharedRuntime] selectInstalledPet:nil enableBeadForm:NO];
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    if (!LCOrbitModulesEnabled()) return;
+    LCOrbitRestorePetStorageAccess();
+    self.catalog = [LCOrbitPetCatalog new];
     self.title = @"宠物";
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.view.backgroundColor = self.theme.background;
@@ -232,11 +111,13 @@ static NSString *ReadPetString(NSString *key) {
 
 - (void)openGallery {
     LCOrbitPetGalleryVC *vc = [[LCOrbitPetGalleryVC alloc] initWithTheme:self.theme];
+    vc.onPetActivated = self.onPetSettingsChanged;
     [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)openStore {
     LCOrbitPetDownloadVC *vc = [[LCOrbitPetDownloadVC alloc] initWithTheme:self.theme];
+    vc.onPetActivated = self.onPetSettingsChanged;
     [self.navigationController pushViewController:vc animated:YES];
 }
 
@@ -255,36 +136,110 @@ static NSString *ReadPetString(NSString *key) {
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *trimmed = [alert.textFields.firstObject.text
-            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        [[LCOrbitStorage preferences] setObject:(trimmed.length ? trimmed : nil) forKey:kPetCustomURLKey];
-        [[LCOrbitStorage preferences] synchronize];
-        [weakSelf rebuild];
-        if (weakSelf.onPetSettingsChanged) weakSelf.onPetSettingsChanged();
+    UITextField *field = alert.textFields.firstObject;
+    [alert addAction:[UIAlertAction actionWithTitle:@"下载" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *address = [field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        [weakSelf downloadAddress:address];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)openStorageOptions {
-    [LCOrbitValuePickerSheet presentFrom:self
-                                   title:@"存储位置"
-                                 options:@[@"默认存储", @"指定下载文件夹"]
-                           selectedIndex:ReadPetString(kPetStoragePathKey).length ? 1 : 0
-                                   theme:self.theme
-                                onSelect:^(NSInteger index) {
-        if (index == 0) {
-            [[LCOrbitStorage preferences] setObject:nil forKey:kPetStoragePathKey];
-            [[LCOrbitStorage preferences] synchronize];
-            [self rebuild];
+- (void)showError:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:message message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)dealloc {
+    [_catalog cancelActiveDownload];
+}
+
+- (void)cancelDownload {
+    [self.catalog cancelActiveDownload];
+}
+
+- (void)downloadAddress:(NSString *)address {
+    if (!LCOrbitModulesEnabled() || self.catalog.isDownloading) return;
+    NSURL *url = [NSURL URLWithString:address];
+    if (![url.scheme.lowercaseString isEqual:@"https"] || !url.host.length || url.user || url.password) {
+        [self showError:@"请输入有效的 HTTPS 地址"];
+        return;
+    }
+    self.stack.userInteractionEnabled = NO;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"取消下载"
+        style:UIBarButtonItemStylePlain target:self action:@selector(cancelDownload)];
+    __weak typeof(self) weakSelf = self;
+    [self.catalog downloadAndInstallCustomURL:url progress:^(double fraction, int64_t received, int64_t expected) {
+        if (expected > 0) weakSelf.title = [NSString stringWithFormat:@"下载中 %.0f%%", fraction * 100];
+    } completion:^(LCOrbitInstalledPet *pet, BOOL cancelled, NSError *error) {
+        LCOrbitPetSettingsVC *page = weakSelf;
+        if (!page) return;
+        page.stack.userInteractionEnabled = YES;
+        page.navigationItem.rightBarButtonItem = nil;
+        page.title = @"宠物";
+        if (cancelled || !LCOrbitModulesEnabled()) return;
+        if (!pet || ![[LCOrbitPetRuntime sharedRuntime] selectInstalledPet:pet enableBeadForm:YES]) {
+            [page showError:error.localizedDescription ?: @"无法启用形象"];
+            return;
         }
+        [[LCOrbitStorage preferences] setObject:address forKey:kPetCustomURLKey];
+        [[LCOrbitStorage preferences] synchronize];
+        [page rebuild];
+        if (page.onPetSettingsChanged) page.onPetSettingsChanged();
     }];
+}
+
+- (void)saveFolder:(NSURL *)folder bookmark:(NSData *)bookmark {
+    [petFolderScope stopAccessingSecurityScopedResource];
+    petFolderScope = folder;
+    LCOrbitPreferences *prefs = [LCOrbitStorage preferences];
+    [prefs setObject:[folder.path stringByAppendingPathComponent:@"LCOrbitPets"] forKey:kPetStoragePathKey];
+    [prefs setObject:[bookmark base64EncodedStringWithOptions:0] forKey:kPetBookmarkKey];
+    [prefs synchronize];
+    [[LCOrbitPetRuntime sharedRuntime] notifyParametersChanged];
+    [self rebuild];
+    if (self.onPetSettingsChanged) self.onPetSettingsChanged();
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (!LCOrbitModulesEnabled()) return;
+    NSURL *folder = urls.firstObject;
+    BOOL scoped = [folder startAccessingSecurityScopedResource];
+    NSData *bookmark = [folder bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
+        includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+    NSURL *root = [folder URLByAppendingPathComponent:@"LCOrbitPets" isDirectory:YES];
+    NSFileManager *files = NSFileManager.defaultManager;
+    if (!scoped || !bookmark || ![files createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![[files attributesOfItemAtPath:root.path error:nil].fileType isEqual:NSFileTypeDirectory] ||
+        ![files isWritableFileAtPath:root.path]) {
+        if (scoped) [folder stopAccessingSecurityScopedResource];
+        [self showError:@"无法访问下载文件夹"];
+        return;
+    }
+    [self saveFolder:folder bookmark:bookmark];
+}
+
+- (void)openStorageOptions {
+    [LCOrbitValuePickerSheet presentFrom:self title:@"存储位置"
+        options:@[@"恢复默认存储", @"指定下载文件夹"]
+        selectedIndex:ReadPetString(kPetStoragePathKey).length ? 1 : 0
+        theme:self.theme onSelect:^(NSInteger index) {
+            if (!LCOrbitModulesEnabled()) return;
+            if (index == 0) {
+                [self saveFolder:nil bookmark:nil];
+                return;
+            }
+            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+                initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+            picker.delegate = self;
+            [self presentViewController:picker animated:YES completion:nil];
+        }];
 }
 
 - (void)confirmResetPet {
     if (self.presentedViewController) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"恢复宠物默认设置？"
-                                                                   message:@"仅重置宠物参数与当前启用项，不删除已下载形象。"
+                                                                   message:nil
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -342,6 +297,7 @@ static NSString *ReadPetString(NSString *key) {
         default: return;
     }
     [prefs synchronize];
+    [[LCOrbitPetRuntime sharedRuntime] notifyParametersChanged];
     [self petSliderChanged:slider];
     if (self.onPetSettingsChanged) self.onPetSettingsChanged();
 }
@@ -427,7 +383,7 @@ static NSString *ReadPetString(NSString *key) {
 
     NSString *storagePath = ReadPetString(kPetStoragePathKey);
     UIControl *storageRow = [LCOrbitSettingsViews rowWithTitle:@"存储位置"
-                                                         value:(storagePath.length ? storagePath.lastPathComponent : @"默认")
+                                                         value:(storagePath.length ? storagePath : @"默认")
                                                         symbol:@"icloud.and.arrow.up.fill"
                                                     badgeColor:[UIColor colorWithRed:90/255.0 green:200/255.0 blue:250/255.0 alpha:1]
                                                    destructive:NO

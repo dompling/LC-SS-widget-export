@@ -45,9 +45,11 @@ sh "$ROOT/LCOrbit/Tests/run-multitask-menu-tests.sh"
 sh "$ROOT/LCOrbit/Tests/run-host-settings-tests.sh"
 python3 "$ROOT/LCOrbit/Tests/check-host-gestures.py"
 sh "$ROOT/LCOrbit/Tests/run-settings-reorg-tests.sh"
+sh "$ROOT/LCOrbit/Tests/run-pet-tests.sh"
 mkdir -p "$(dirname "$OUT")"
 xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -fobjc-arc -O2 \
     -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore \
+    -framework ImageIO -framework UniformTypeIdentifiers -lcompression \
     -framework CoreGraphics -framework Security -install_name '@rpath/LCFloatingMenu.dylib' \
     "$ROOT/LCOrbit/Core/LCOrbitCore.m" \
     "$ROOT/LCOrbit/Core/LCOrbitHost.m" \
@@ -75,6 +77,15 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitSettingsViews.m" \
     "$ROOT/LCOrbit/Core/LCOrbitValuePickerSheet.m" \
     "$ROOT/LCOrbit/Core/LCOrbitPetSettingsVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetManifest.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetArchive.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetRuntime.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetSvg.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetSvgAnim.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetCatalog.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetBeadView.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetStoreVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetGalleryVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateSettingsVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupCenterVC.m" \
     "$ROOT/LCFloatingMenu/LCFloatingMenu.m" \
