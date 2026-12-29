@@ -20,6 +20,11 @@
 #import "../LCOrbit/Core/LCOrbitSharedTweaksViewController.h"
 #import "../LCOrbit/Core/LCOrbitLogViewer.h"
 #import "../LCOrbit/Core/LCOrbitGuestUIKitDiagnostics.h"
+#import "../LCOrbit/Core/LCOrbitSettingsPolicy.h"
+#import "../LCOrbit/Core/LCOrbitSettingsViews.h"
+#import "../LCOrbit/Core/LCOrbitPetSettingsVC.h"
+#import "../LCOrbit/Core/LCOrbitUpdateSettingsVC.h"
+#import "../LCOrbit/Core/LCOrbitBackupCenterVC.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -1838,88 +1843,30 @@ static UIView *FMCreateGroupedCard(NSArray<UIView *> *rows, CGFloat indent) {
     return card;
 }
 
+static LCOrbitSettingsTheme *FMCurrentSettingsTheme(void) {
+    LCOrbitSettingsTheme *theme=[LCOrbitSettingsTheme new];
+    theme.background=FMThemeColor(FMColorBackground);
+    theme.surface=FMThemeColor(FMColorSurface);
+    theme.muted=FMThemeColor(FMColorTool);
+    theme.text=FMThemeColor(FMColorText);
+    theme.secondary=FMThemeColor(FMColorSecondary);
+    theme.border=FMThemeColor(FMColorBorder);
+    theme.accent=FMAccent();
+    theme.switchGreen=FMSwitchGreen();
+    theme.dark=FMMenuDark();
+    return theme;
+}
+
 static UIControl *FMSettingsNavigationRow(NSString *name,NSString *subtitle,NSString *symbol,UIColor *badgeColor,id target,SEL action) {
-    FMGroupedRowControl *row=[FMGroupedRowControl new];
-    row.translatesAutoresizingMaskIntoConstraints=NO;
-    row.layer.cornerRadius=12;
-    row.backgroundColor=FMThemeColor(FMColorSurface);
-    row.idleBackgroundColor=FMThemeColor(FMColorSurface);
-
-    UIView *badge=nil;
-    if(symbol.length) {
-        badge=[UIView new];
-        badge.translatesAutoresizingMaskIntoConstraints=NO;
-        badge.layer.cornerRadius=8;
-        badge.layer.masksToBounds=YES;
-        badge.backgroundColor=badgeColor?:[UIColor colorWithRed:0 green:122/255.0 blue:255/255.0 alpha:1.0];
-        [row addSubview:badge];
-
-        UIImageSymbolConfiguration *config=[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
-        UIImage *baseImg=[UIImage systemImageNamed:symbol withConfiguration:config] ?: [UIImage systemImageNamed:symbol];
-        UIImageView *icon=[[UIImageView alloc] initWithImage:
-            [baseImg imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
-        icon.translatesAutoresizingMaskIntoConstraints=NO;
-        icon.tintColor=UIColor.whiteColor;
-        icon.contentMode=UIViewContentModeScaleAspectFit;
-        [badge addSubview:icon];
-
-        [NSLayoutConstraint activateConstraints:@[
-            [badge.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-            [badge.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [badge.widthAnchor constraintEqualToConstant:32],
-            [badge.heightAnchor constraintEqualToConstant:32],
-            [icon.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
-            [icon.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
-            [icon.widthAnchor constraintEqualToConstant:19],
-            [icon.heightAnchor constraintEqualToConstant:19]
-        ]];
-    }
-
-    UIStackView *textStack=[UIStackView new];
-    textStack.translatesAutoresizingMaskIntoConstraints=NO;
-    textStack.axis=UILayoutConstraintAxisVertical;
-    textStack.alignment=UIStackViewAlignmentLeading;
-    textStack.spacing=3;
-    textStack.userInteractionEnabled=NO;
-    [row addSubview:textStack];
-
-    UILabel *title=[UILabel new];
-    title.text=name;
-    title.textColor=FMThemeColor(FMColorText);
-    title.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    [textStack addArrangedSubview:title];
-
-    if(subtitle.length) {
-        UILabel *detail=[UILabel new];
-        detail.text=subtitle;
-        detail.textColor=FMThemeColor(FMColorSecondary);
-        detail.font=[UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-        detail.numberOfLines=1;
-        detail.tag=9235;
-        [textStack addArrangedSubview:detail];
-    }
-
-    UIImageView *arrow=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
-    arrow.tintColor=FMThemeColor(FMColorSecondary);
-    arrow.translatesAutoresizingMaskIntoConstraints=NO;
-    [row addSubview:arrow];
-
-    NSLayoutXAxisAnchor *leadingAnchor = badge ? badge.trailingAnchor : row.leadingAnchor;
-    CGFloat leadingConst = badge ? 12 : 16;
-    [NSLayoutConstraint activateConstraints:@[
-        [textStack.leadingAnchor constraintEqualToAnchor:leadingAnchor constant:leadingConst],
-        [textStack.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:arrow.leadingAnchor constant:-10],
-        [arrow.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16],
-        [arrow.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [arrow.heightAnchor constraintEqualToConstant:14],
-        [arrow.widthAnchor constraintEqualToConstant:9]
-    ]];
-    if(action) [row addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
-    else {arrow.hidden=YES;row.userInteractionEnabled=NO;}
-    row.accessibilityLabel=subtitle.length?[NSString stringWithFormat:@"%@，%@",name,subtitle]:name;
-    row.accessibilityTraits=action?UIAccessibilityTraitButton:UIAccessibilityTraitStaticText;
-    return row;
+    return [LCOrbitSettingsViews rowWithTitle:name
+                                        value:subtitle
+                                       symbol:symbol
+                                   badgeColor:badgeColor
+                                  destructive:NO
+                                  showChevron:(action!=NULL)
+                                        theme:FMCurrentSettingsTheme()
+                                       target:target
+                                       action:action];
 }
 
 static UIControl *FMSettingsNavigationRowCustom(NSString *name,NSString *subtitle,NSString *symbol,UIColor *badgeColor,BOOL subtle,id target,SEL action) {
@@ -5126,6 +5073,8 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
             [(FMSettingsRootController*)controller rebuild];
         else if([controller isKindOfClass:FMDockSettingsController.class])
             [(FMDockSettingsController*)controller rebuild];
+        else if([controller conformsToProtocol:@protocol(LCOrbitThemedPage)])
+            [(id<LCOrbitThemedPage>)controller updateSettingsTheme:FMCurrentSettingsTheme()];
         else if([controller isKindOfClass:LCOrbitSharedTweaksViewController.class])
             [(LCOrbitSharedTweaksViewController*)controller
                 updateBackground:FMThemeColor(FMColorBackground)
@@ -5135,57 +5084,177 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
                 accent:FMAccent()];
     }
 }
+- (UIViewController *)topSettingsPresenter {
+    return self.settingsNavigation.topViewController ?: self.settingsWindow.rootViewController;
+}
+- (void)pickAppearanceMode {
+    NSInteger current=[HostDefaults() integerForKey:Pref(@"appearanceMode")];
+    if(current<0 || current>2) current=0;
+    __weak typeof(self) weakSelf=self;
+    [LCOrbitValuePickerSheet presentFrom:[self topSettingsPresenter]
+                                   title:@"外观模式"
+                                 options:LCOrbitAppearanceModeOptions()
+                           selectedIndex:current
+                                   theme:FMCurrentSettingsTheme()
+                                onSelect:^(NSInteger index) {
+        [weakSelf applyAppearanceModeIndex:index];
+    }];
+}
+- (void)applyAppearanceModeIndex:(NSInteger)mode {
+    if(mode<0 || mode>2) return;
+    SetPref(@"appearanceMode",@(mode));
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIUserInterfaceStyle style=FMMenuOverride();
+        self.overlayView.overrideUserInterfaceStyle=style;
+        if(self.settingsWindow) self.settingsWindow.overrideUserInterfaceStyle=style;
+        [self draw];
+        [self updateSettingsContent];
+    });
+}
+- (void)pickMultitaskSwitchMode {
+    if(!FMHostUI() || ![LCOrbitMultitask isEnabled]) return;
+    NSInteger current=[LCOrbitMultitask usesAdaptiveSwitcher]?2:([LCOrbitMultitask usesSystemMenu]?0:1);
+    __weak typeof(self) weakSelf=self;
+    [LCOrbitValuePickerSheet presentFrom:[self topSettingsPresenter]
+                                   title:@"切换模式"
+                                 options:LCOrbitMultitaskSwitchModeOptions()
+                           selectedIndex:current
+                                   theme:FMCurrentSettingsTheme()
+                                onSelect:^(NSInteger index) {
+        [weakSelf applyMultitaskModeIndex:index];
+    }];
+}
+- (void)applyMultitaskModeIndex:(NSInteger)index {
+    NSError *error=nil;
+    BOOL saved=(index==2)?[LCOrbitMultitask setUseAdaptiveSwitcher:YES error:&error]:
+        [LCOrbitMultitask setUseSystemMenu:(index==0) error:&error];
+    if(!saved) {
+        [self showMessage:@"无法切换多任务菜单" details:error.localizedDescription?:@"当前 LC 不支持此功能。"];
+    } else {
+        FMLog(@"multitask-mode",index==2?@"adaptive":(index==1?@"bead-fullscreen":@"lc-system"));
+    }
+    [self refreshUI];
+}
+- (void)pickMultitaskPresentation {
+    if(!FMHostUI()) return;
+    NSInteger current=[LCOrbitMultitask taskSwitcherPresentation];
+    __weak typeof(self) weakSelf=self;
+    [LCOrbitValuePickerSheet presentFrom:[self topSettingsPresenter]
+                                   title:@"呈现方式"
+                                 options:LCOrbitPresentationOptions()
+                           selectedIndex:current
+                                   theme:FMCurrentSettingsTheme()
+                                onSelect:^(NSInteger index) {
+        [weakSelf applyMultitaskPresentationIndex:index];
+    }];
+}
+- (void)applyMultitaskPresentationIndex:(NSInteger)index {
+    NSError *error=nil;
+    NSInteger presentation=(index==1)?1:0;
+    if(![LCOrbitMultitask setTaskSwitcherPresentation:presentation error:&error]) {
+        [self showMessage:@"无法切换任务呈现方式" details:error.localizedDescription?:@"当前 LC 宿主暂不支持此模式。"];
+    } else {
+        FMLog(@"multitask-presentation",presentation==1?@"ipad":@"iphone");
+    }
+    [self refreshUI];
+}
+- (void)pickGuestUIKitDiagnostics {
+    NSInteger current=[LCOrbitGuestUIKitDiagnostics isEnabled]?1:0;
+    __weak typeof(self) weakSelf=self;
+    [LCOrbitValuePickerSheet presentFrom:[self topSettingsPresenter]
+                                   title:@"Guest UIKit 诊断"
+                                 options:LCOrbitGuestDiagnosticsOptions()
+                           selectedIndex:current
+                                   theme:FMCurrentSettingsTheme()
+                                onSelect:^(NSInteger index) {
+        UISegmentedControl *proxy=[[UISegmentedControl alloc] initWithItems:@[@"关闭",@"记录"]];
+        proxy.selectedSegmentIndex=(index==1)?1:0;
+        [weakSelf guestUIKitDiagnosticsChanged:proxy];
+        [weakSelf updateSettingsContent];
+    }];
+}
+- (UIView *)groupedSliderRowWithTitle:(NSString *)title
+                            valueText:(NSString *)valueText
+                                  min:(float)min
+                                  max:(float)max
+                                value:(float)value
+                                  tag:(NSInteger)tag
+                           continuous:(BOOL)continuous
+                        releaseAction:(SEL)releaseAction {
+    return [LCOrbitSettingsViews sliderRowWithTitle:title
+                                          valueText:valueText
+                                                min:min
+                                                max:max
+                                              value:value
+                                                tag:tag
+                                         continuous:continuous
+                                              theme:FMCurrentSettingsTheme()
+                                             target:self
+                                       changeAction:@selector(sliderChanged:)
+                                      releaseAction:releaseAction];
+}
 - (void)populateSettingsCategory:(NSString *)category stack:(UIStackView *)s {
-    if([category isEqualToString:@"appearance"]) {
-        [self section:@"日间与夜间" sub:FMHostUI()?@"仅调整悬浮菜单，不影响 LC 主界面。":@"仅调整悬浮菜单，不影响 Guest App。" in:s];
-        [self appearanceModeControl:s];
-        [self spacer:s size:14];
-        [self section:@"显示方式" sub:nil in:s];
-        [self addRow:FMSettingsNavigationRow(@"侧边栏",@"微珠形态、展开栏布局、透明度与回弹动画",nil,nil,self,@selector(openDock)) height:60 to:s];
-        [self spacer:s size:16];
-        [self diyPage:s];
-    } else if([category isEqualToString:@"behavior"]) {
-        {
-            [self section:@"多任务" sub:@"开启后切换 App 会保留其他任务；子任务不需要单独启用微珠。" in:s];
-            [self settingSwitch:s title:@"开启多任务" key:@"fullscreenMultitask" defaultValue:NO tag:19];
-            [self section:@"多任务切换模式" sub:@"iPhone 和 iPad 都可选用阶梯卡片或 iPad 布局。iPad 布局在支持多窗口时交给系统，单窗口宿主中以 LC 网格呈现。" in:s];
-            UISegmentedControl *mode=[[UISegmentedControl alloc] initWithItems:@[@"系统（LC）",@"微珠",@"自适应"]];
-            mode.selectedSegmentIndex=[LCOrbitMultitask usesAdaptiveSwitcher]?2:([LCOrbitMultitask usesSystemMenu]?0:1);
-            mode.enabled=FMHostUI() && [LCOrbitMultitask isEnabled];
-            mode.accessibilityLabel=@"多任务切换菜单";
-            [mode addTarget:self action:@selector(multitaskModeChanged:) forControlEvents:UIControlEventValueChanged];
-            [self addRow:mode height:38 to:s];
-            if([LCOrbitMultitask usesAdaptiveSwitcher]) {
-                UISegmentedControl *presentation=[[UISegmentedControl alloc] initWithItems:@[@"iPhone",@"iPad"]];
-                presentation.selectedSegmentIndex=[LCOrbitMultitask taskSwitcherPresentation];
-                presentation.accessibilityLabel=@"自适应任务切换呈现方式";
-                [presentation addTarget:self action:@selector(multitaskPresentationChanged:) forControlEvents:UIControlEventValueChanged];
-                [self addRow:presentation height:38 to:s];
-                if(![LCOrbitMultitask usesNativeTaskWindows]) {
-                    [self spacer:s size:10];
-                    [self settingSwitch:s title:@"仅当前任务显示实时画面" key:@"adaptiveActivePreviewOnly" defaultValue:NO tag:27];
-                    [self spacer:s size:10];
-                    [self section:@"自适应 Dock 位置" sub:@"向右移动滑块可将 Dock 上移，0 为最贴近底部安全区；重新打开切换界面后生效。" in:s];
-                    [self settingSlider:s title:@"距底部距离" key:@"adaptiveDockBottomGap" min:0 max:80 def:4 tag:112];
-                }
-            }
-            [self spacer:s size:14];
-            if(!FMHostUI()) [self note:@"多任务需要运行在 LiveContainer 本体：在 LiveContainer 设置里连点版本号 5 次进入开发者模式，开启「Load Tweaks to LiveContainer Itself」。" in:s];
-        }
-        [self section:@"屏幕与旋转" sub:@"开启后跟随设备自由进入横屏自适应，播放视频时可保持屏幕常亮防息屏。" in:s];
+    LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
+    if([category isEqualToString:@"theme"] || [category isEqualToString:@"appearance"]) {
+        NSInteger mode=[HostDefaults() integerForKey:Pref(@"appearanceMode")];
+        UIControl *modeRow=[LCOrbitSettingsViews rowWithTitle:@"外观模式"
+                                                        value:LCOrbitAppearanceModeLabel(mode)
+                                                       symbol:nil badgeColor:nil
+                                                  destructive:NO showChevron:YES theme:theme
+                                                       target:self action:@selector(pickAppearanceMode)];
+        UIView *modeCard=FMCreateGroupedCard(@[modeRow],16);
+        if(modeCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"外观" card:modeCard theme:theme]];
+
+        UIView *lightRow=[self themeColorRowViewWithTitle:@"日间主题色" dark:NO];
+        UIView *darkRow=[self themeColorRowViewWithTitle:@"夜间主题色" dark:YES];
+        UIView *colorCard=FMCreateGroupedCard(@[lightRow,darkRow],16);
+        if(colorCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"显示" card:colorCard theme:theme]];
+    } else if([category isEqualToString:@"color"]) {
+        UIView *lightCard=FMCreateGroupedCard(@[[self themeColorRowViewWithTitle:@"日间主题色" dark:NO]],16);
+        if(lightCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"日间" card:lightCard theme:theme]];
+        UIView *darkCard=FMCreateGroupedCard(@[[self themeColorRowViewWithTitle:@"夜间主题色" dark:YES]],16);
+        if(darkCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"夜间" card:darkCard theme:theme]];
+    } else if([category isEqualToString:@"multitask"] || [category isEqualToString:@"behavior"]) {
+        UIView *enableCard=FMCreateGroupedCard(@[
+            [self switchRowWithTitle:@"开启多任务" key:@"fullscreenMultitask" defaultValue:NO tag:19]
+        ],16);
+        if(enableCard) [s addArrangedSubview:enableCard];
+
+        NSInteger modeIdx=[LCOrbitMultitask usesAdaptiveSwitcher]?2:([LCOrbitMultitask usesSystemMenu]?0:1);
+        UIControl *modeRow=[LCOrbitSettingsViews rowWithTitle:@"切换模式"
+                                                        value:LCOrbitMultitaskSwitchModeLabel(modeIdx)
+                                                       symbol:nil badgeColor:nil
+                                                  destructive:NO showChevron:YES theme:theme
+                                                       target:self action:@selector(pickMultitaskSwitchMode)];
+        modeRow.enabled=FMHostUI() && [LCOrbitMultitask isEnabled];
+
+        NSInteger presIdx=[LCOrbitMultitask taskSwitcherPresentation];
+        UIControl *presRow=[LCOrbitSettingsViews rowWithTitle:@"呈现方式"
+                                                        value:LCOrbitPresentationLabel(presIdx)
+                                                       symbol:nil badgeColor:nil
+                                                  destructive:NO showChevron:YES theme:theme
+                                                       target:self action:@selector(pickMultitaskPresentation)];
+        presRow.enabled=FMHostUI();
+        UIView *modeCard=FMCreateGroupedCard(@[modeRow,presRow],16);
+        if(modeCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"切换模式" card:modeCard theme:theme]];
+
+        UIView *previewOnly=[self switchRowWithTitle:@"仅当前任务显示实时画面" key:@"adaptiveActivePreviewOnly" defaultValue:NO tag:27];
+        CGFloat gapVal=round(Clamp(FloatPref(@"adaptiveDockBottomGap",4),0,80));
+        UIView *gapRow=[self groupedSliderRowWithTitle:@"Dock 位置"
+                                             valueText:[NSString stringWithFormat:@"%.0f",gapVal]
+                                                   min:0 max:80 value:gapVal tag:112
+                                            continuous:NO releaseAction:NULL];
+        UIView *dockCard=FMCreateGroupedCard(@[previewOnly,gapRow],16);
+        if(dockCard) [s addArrangedSubview:dockCard];
+    } else if([category isEqualToString:@"screen"]) {
         UIView *sw1=[self switchRowWithTitle:@"左横屏自适应" key:@"unlockOrientation" defaultValue:YES tag:22];
         UIView *sw2=[self switchRowWithTitle:@"锁定禁右横屏" key:@"lockBanRightLandscape" defaultValue:YES tag:24];
         UIView *sw3=[self switchRowWithTitle:@"保持屏幕常亮" key:@"keepScreenAwake" defaultValue:NO tag:23];
         UIView *rotCard=FMCreateGroupedCard(@[sw1,sw2,sw3],16);
         if(rotCard) [s addArrangedSubview:rotCard];
-        [self note:@"LiveContainer 右横屏有 BUG，默认禁止向右横屏，按需启用。" in:s];
-        [self spacer:s size:14];
-        [self section:@"悬浮控件" sub:nil in:s];
         [self settingHapticSlider:s];
-        [self spacer:s size:14];
-        [self section:@"应用切换" sub:nil in:s];
+    } else if([category isEqualToString:@"appswitch"]) {
         UIView *sw4=[self switchRowWithTitle:@"最近打开的 App 置顶" key:@"recentAppsFirst" defaultValue:NO tag:20];
-        // 启动时自动打开上次退出或使用的页面（若在 LC 主页退出则停留在主页，在子 App 退出则打开子 App）
         UIView *sw7=[self switchRowWithTitle:@"启动上次选择的页面" key:@"autoLaunchLastApp" defaultValue:NO tag:26];
         UIView *sw5=[self switchRowWithTitle:@"切换前二次确认" key:@"confirm" defaultValue:YES tag:2];
         UIView *sw6=[self switchRowWithTitle:@"显示重启按钮" key:@"showRestart" defaultValue:YES tag:3];
@@ -5195,15 +5264,22 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
         [self compatibilityPage:s];
     } else if([category isEqualToString:@"apps"]) {
         [self managePage:s];
-        [self spacer:s size:20];
         [self perAppPage:s];
     } else {
-        [self section:@"分开查看日志" sub:nil in:s];
-        [self addRow:[self rowForTitle:@"微珠运行日志" icon:@"doc.text.magnifyingglass" height:54 action:@selector(openMenuLogs)] height:54 to:s];
-        [self addRow:[self rowForTitle:@"Tweak 加载日志" icon:@"externaldrive.badge.checkmark" height:54 action:@selector(openTweakLogs)] height:54 to:s];
-        UILabel *hint=[self label:@"两类日志分别查看、刷新、导出和清空。Tweak 日志为已加载状态审计，无法回溯插件启动前的系统 NSLog。" size:12 weight:UIFontWeightRegular];
-        hint.textColor=FMThemeColor(FMColorSecondary);
-        [s addArrangedSubview:hint];
+        UIControl *runLogs=[LCOrbitSettingsViews rowWithTitle:@"微珠运行日志"
+                                                        value:nil
+                                                       symbol:@"doc.text.magnifyingglass"
+                                                   badgeColor:[UIColor colorWithRed:175/255.0 green:82/255.0 blue:222/255.0 alpha:1]
+                                                  destructive:NO showChevron:YES theme:theme
+                                                       target:self action:@selector(openMenuLogs)];
+        UIControl *tweakLogs=[LCOrbitSettingsViews rowWithTitle:@"Tweak 加载日志"
+                                                          value:nil
+                                                         symbol:@"externaldrive.badge.checkmark"
+                                                     badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1]
+                                                    destructive:NO showChevron:YES theme:theme
+                                                         target:self action:@selector(openTweakLogs)];
+        UIView *logCard=FMCreateGroupedCard(@[runLogs,tweakLogs],58);
+        if(logCard) [s addArrangedSubview:logCard];
     }
 }
 - (void)observeAppearanceInScene:(UIWindowScene *)scene {
@@ -5365,12 +5441,11 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
 - (void)settingHapticSlider:(UIStackView*)s {
     UIView *row=[UIView new];
     row.translatesAutoresizingMaskIntoConstraints=NO;
-    [row.heightAnchor constraintEqualToConstant:74].active=YES;
+    [row.heightAnchor constraintEqualToConstant:66].active=YES;
     UILabel *title=[self label:@"触觉反馈" size:15 weight:UIFontWeightMedium];
     title.translatesAutoresizingMaskIntoConstraints=NO;
     [row addSubview:title];
-    // Percent sits opposite the title, sharing its baseline so the two sizes line up.
-    UILabel *pct=[self label:@"" size:12 weight:UIFontWeightMedium];
+    UILabel *pct=[self label:@"" size:14 weight:UIFontWeightRegular];
     pct.tag=1113;
     pct.textAlignment=NSTextAlignmentRight;
     pct.textColor=FMThemeColor(FMColorSecondary);
@@ -5381,49 +5456,44 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     UISlider *slider=[UISlider new];
     slider.minimumValue=0;slider.maximumValue=1;
     slider.value=HapticStrength();slider.tag=113;
-    slider.continuous=YES; // The percent follows the thumb; only touch-up persists.
+    slider.continuous=YES;
     slider.tintColor=FMAccent();
     slider.accessibilityLabel=@"触觉反馈强度";
     slider.translatesAutoresizingMaskIntoConstraints=NO;
     [slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
-    // The release is what writes; dragging only updates the percent shown.
     [slider addTarget:self action:@selector(hapticSliderReleased:)
      forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
     [row addSubview:slider];
     [NSLayoutConstraint activateConstraints:@[
         [title.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:16],
-        [title.topAnchor constraintEqualToAnchor:row.topAnchor constant:12],
+        [title.topAnchor constraintEqualToAnchor:row.topAnchor constant:10],
         [pct.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16],
         [pct.firstBaselineAnchor constraintEqualToAnchor:title.firstBaselineAnchor],
         [pct.leadingAnchor constraintGreaterThanOrEqualToAnchor:title.trailingAnchor constant:8],
         [slider.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:16],
         [slider.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16],
-        [slider.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8]
+        [slider.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:6]
     ]];
     pct.text=FMHapticPercent(slider.value);
     UIView *card=FMCreateGroupedCard(@[row],16);
     if(card) [s addArrangedSubview:card];
 }
 - (void)settingSlider:(UIStackView*)s title:(NSString*)title key:(NSString*)key min:(float)min max:(float)max def:(float)def tag:(NSInteger)tag {
-    UILabel *l=[self label:title size:14 weight:UIFontWeightMedium];
-    [s addArrangedSubview:l];
-    UISlider *slider=[UISlider new];slider.minimumValue=min;slider.maximumValue=max;
-    slider.value=FloatPref(key,def);slider.tag=tag;
-    if(tag==112) slider.continuous=NO; // One persisted write on release, not each frame.
-    slider.tintColor=FMAccent();
-    [slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
-    [self addRow:slider height:28 to:s];
+    CGFloat current=FloatPref(key,def);
+    NSString *text=(max<=1.01)?[NSString stringWithFormat:@"%ld%%",lround(current*100)]:[NSString stringWithFormat:@"%.0f",current];
+    UIView *row=[self groupedSliderRowWithTitle:title valueText:text min:min max:max value:current tag:tag continuous:(tag!=112) releaseAction:NULL];
+    UIView *card=FMCreateGroupedCard(@[row],16);
+    if(card) [s addArrangedSubview:card];
 }
 - (void)note:(NSString *)text in:(UIStackView *)stack {
-    UILabel *description=[self label:text size:12 weight:UIFontWeightRegular];
-    description.textColor=FMThemeColor(FMColorSecondary);
-    [stack addArrangedSubview:description];
+    (void)text; (void)stack;
 }
 - (void)section:(NSString *)title sub:(NSString *)sub in:(UIStackView *)stack {
+    (void)sub;
+    if(!title.length) return;
     UILabel *heading=[self label:title size:13 weight:UIFontWeightSemibold];
     heading.textColor=FMThemeColor(FMColorSecondary);
     [stack addArrangedSubview:heading];
-    if(sub.length) [self note:sub in:stack];
 }
 - (void)settingsPage:(UIStackView*)s {
     [self section:@"显示布局" sub:nil in:s];
@@ -5767,13 +5837,15 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     });
 }
 - (void)appearanceModeControl:(UIStackView *)stack {
-    NSArray *titles=@[@"跟随系统",@"日间模式",@"夜间模式"];
-    UISegmentedControl *control=[[UISegmentedControl alloc] initWithItems:titles];
     NSInteger selected=[HostDefaults() integerForKey:Pref(@"appearanceMode")];
-    control.selectedSegmentIndex=(selected>=0 && selected<=2)?selected:0;
-    control.accessibilityLabel=@"日间与夜间外观模式";
-    [control addTarget:self action:@selector(appearanceModeSegmentChanged:) forControlEvents:UIControlEventValueChanged];
-    [self addRow:control height:38 to:stack];
+    UIControl *row=[LCOrbitSettingsViews rowWithTitle:@"外观模式"
+                                                value:LCOrbitAppearanceModeLabel(selected)
+                                               symbol:nil badgeColor:nil
+                                          destructive:NO showChevron:YES
+                                                theme:FMCurrentSettingsTheme()
+                                               target:self action:@selector(pickAppearanceMode)];
+    UIView *card=FMCreateGroupedCard(@[row],16);
+    if(card) [stack addArrangedSubview:card];
 }
 - (void)themeColorChanged:(UIColorWell *)well {
     BOOL dark=well.tag==201;
@@ -5785,17 +5857,21 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         NSArray *after=FMSettingsPalette();
         self.settingsWindow.backgroundColor=FMThemeColor(FMColorBackground);
         FMApplyNavigationTheme(self.settingsNavigation);
-        for(UIViewController *controller in self.settingsNavigation.viewControllers)
-            if(controller.isViewLoaded) FMRefreshSettingsColors(controller.view,before,after);
+        for(UIViewController *controller in self.settingsNavigation.viewControllers) {
+            if(!controller.isViewLoaded) continue;
+            if([controller conformsToProtocol:@protocol(LCOrbitThemedPage)])
+                [(id<LCOrbitThemedPage>)controller updateSettingsTheme:FMCurrentSettingsTheme()];
+            else FMRefreshSettingsColors(controller.view,before,after);
+        }
         [self refreshOrbPreview];
     } else [self draw];
     FMLog(@"theme-color",[NSString stringWithFormat:@"%@=%@",dark?@"dark":@"light",hex]);
 }
-- (void)customThemeColorRow:(UIStackView *)stack title:(NSString *)title dark:(BOOL)dark {
+- (UIView *)themeColorRowViewWithTitle:(NSString *)title dark:(BOOL)dark {
     UIView *row=[UIView new];
-    row.backgroundColor=FMThemeColor(FMColorSurface);
-    row.layer.cornerRadius=13;
-    UILabel *label=[self label:title size:14 weight:UIFontWeightMedium];
+    row.translatesAutoresizingMaskIntoConstraints=NO;
+    [row.heightAnchor constraintEqualToConstant:56].active=YES;
+    UILabel *label=[self label:title size:15 weight:UIFontWeightMedium];
     label.translatesAutoresizingMaskIntoConstraints=NO;
     [row addSubview:label];
     UIColorWell *well=[UIColorWell new];
@@ -5808,22 +5884,27 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
       forControlEvents:UIControlEventValueChanged];
     [row addSubview:well];
     [NSLayoutConstraint activateConstraints:@[
-        [label.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
+        [label.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:16],
         [label.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [well.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-12],
+        [well.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14],
         [well.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [well.widthAnchor constraintEqualToConstant:64],
-        [well.heightAnchor constraintEqualToConstant:42],
+        [well.widthAnchor constraintEqualToConstant:36],
+        [well.heightAnchor constraintEqualToConstant:36],
         [label.trailingAnchor constraintLessThanOrEqualToAnchor:well.leadingAnchor constant:-8]
     ]];
     if(dark) self.darkColorWell=well; else self.lightColorWell=well;
-    [self addRow:row height:54 to:stack];
+    return row;
+}
+- (void)customThemeColorRow:(UIStackView *)stack title:(NSString *)title dark:(BOOL)dark {
+    UIView *card=FMCreateGroupedCard(@[[self themeColorRowViewWithTitle:title dark:dark]],16);
+    if(card) [stack addArrangedSubview:card];
 }
 - (void)diyPage:(UIStackView*)s {
-    [self section:@"自定义主题配色"
-        sub:@"日间与夜间分别选择颜色，菜单会自动生成配套颜色。" in:s];
-    [self customThemeColorRow:s title:@"日间主题色" dark:NO];
-    [self customThemeColorRow:s title:@"夜间主题色" dark:YES];
+    UIView *card=FMCreateGroupedCard(@[
+        [self themeColorRowViewWithTitle:@"日间主题色" dark:NO],
+        [self themeColorRowViewWithTitle:@"夜间主题色" dark:YES]
+    ],16);
+    if(card) [s addArrangedSubview:card];
 }
 - (void)openDock {
     FMDockSettingsController *controller=[FMDockSettingsController new];
@@ -6033,9 +6114,6 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
 }
 - (void)managePage:(UIStackView*)stack {
     BOOL hostUI=FMHostUI();
-    [self section:@"应用列表" sub:hostUI?
-        @"左侧圆圈收藏 · 长按整行排序 · 右侧开关控制离开 LC 自动画中画":
-        @"左侧圆圈收藏 · 长按整行排序" in:stack];
     NSArray<NSDictionary*> *apps=[self visibleApps];
     NSArray<NSString *> *pins=[self favorites];
     self.manageRows=[NSMutableArray arrayWithCapacity:apps.count];
@@ -6045,10 +6123,12 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     group.distribution=UIStackViewDistributionFill;
     group.spacing=0;
     group.backgroundColor=FMThemeColor(FMColorSurface);
-    group.layer.cornerRadius=17;
+    group.layer.cornerRadius=12;
     // Don't clip a lifted row during the full-row drag gesture.
     group.clipsToBounds=NO;
-    [stack addArrangedSubview:group];
+    [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"应用列表"
+                                                              card:group
+                                                             theme:FMCurrentSettingsTheme()]];
     for(NSUInteger i=0;i<apps.count;i++) {
         NSDictionary *app=apps[i];
         BOOL showsAutoPiP=hostUI && ![app[@"builtin"] boolValue];
@@ -6168,34 +6248,38 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     }
     NSArray<NSString *> *missing=[self unavailableFavorites];
     if(missing.count) {
-        [self spacer:stack size:12];
-        [self section:@"未显示的收藏"
-            sub:@"以下收藏未出现在当前应用列表中，仍保留原标识。轻触可取消收藏并释放名额。" in:stack];
+        LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
+        NSMutableArray<UIView *> *missingRows=[NSMutableArray arrayWithCapacity:missing.count];
         for(NSString *key in missing) {
-            UIView *row=[self rowForTitle:key icon:@"star.slash" height:54 action:@selector(removeFavorite:)];
+            UIControl *row=[LCOrbitSettingsViews rowWithTitle:key
+                                                        value:nil
+                                                       symbol:@"star.slash.fill"
+                                                   badgeColor:[UIColor colorWithRed:142/255.0 green:142/255.0 blue:147/255.0 alpha:1]
+                                                  destructive:NO showChevron:NO theme:theme
+                                                       target:self action:@selector(removeFavorite:)];
             row.accessibilityLabel=[@"取消收藏 " stringByAppendingString:key];
             objc_setAssociatedObject(row,@selector(removeFavorite:),key,OBJC_ASSOCIATION_COPY_NONATOMIC);
-            [self addRow:row height:54 to:stack];
+            [missingRows addObject:row];
         }
+        UIView *missingCard=FMCreateGroupedCard(missingRows,58);
+        if(missingCard) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"未显示的收藏" card:missingCard theme:theme]];
     }
 }
 
 - (void)compatibilityPage:(UIStackView *)stack {
-    [self section:@"应用兼容性" sub:@"默认：完整窗口由 App 自行避让；UIKit：实验性同步宿主安全区，不压缩 App 画面；物理：将窗口避开顶部，可能压缩部分内容。部分 App 需关闭任务后重启。" in:stack];
-    [self spacer:stack size:10];
-    [self section:@"Guest UIKit 诊断" sub:@"仅用于排查多任务 App 的真实安全区。开启后重启目标 App；需要目标 App 已加载共享微珠 dylib。只记录窗口、控件类型和几何信息，不记录页面文字。" in:stack];
-    UISegmentedControl *guestDiag=[[UISegmentedControl alloc] initWithItems:@[@"关闭",@"记录"]];
-    guestDiag.selectedSegmentIndex=[LCOrbitGuestUIKitDiagnostics isEnabled]?1:0;
-    guestDiag.accessibilityLabel=@"LiveProcess UIKit 布局诊断";
-    [guestDiag addTarget:self action:@selector(guestUIKitDiagnosticsChanged:)
-            forControlEvents:UIControlEventValueChanged];
-    [self addRow:guestDiag height:40 to:stack];
-    [self spacer:stack size:14];
+    LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
+    UIControl *diagRow=[LCOrbitSettingsViews rowWithTitle:@"Guest UIKit 诊断"
+                                                    value:LCOrbitGuestDiagnosticsLabel([LCOrbitGuestUIKitDiagnostics isEnabled])
+                                                   symbol:nil badgeColor:nil
+                                              destructive:NO showChevron:YES theme:theme
+                                                   target:self action:@selector(pickGuestUIKitDiagnostics)];
+    UIView *diagCard=FMCreateGroupedCard(@[diagRow],16);
+    if(diagCard) [stack addArrangedSubview:diagCard];
 
     // Settings is a one-off screen, not the drawer's hot path; keep the
     // uncached scan so the switches never render a stale inventory.
     NSArray<NSDictionary *> *apps=InstalledApps();
-    NSMutableArray<UIView *> *rows=[NSMutableArray arrayWithCapacity:apps.count];
+    NSMutableArray<UIView *> *rows=[NSMutableArray arrayWithCapacity:MAX(1,apps.count)];
     for(NSDictionary *app in apps) {
         // LC's scene bundleId is the relative installation path, not CFBundleIdentifier.
         NSString *bundle=app[@"path"];
@@ -6234,9 +6318,15 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         ]];
         [rows addObject:row];
     }
-    UIView *card=FMCreateGroupedCard(rows,68);
-    if(card) [stack addArrangedSubview:card];
-    if(!apps.count) [self note:@"暂无已安装的应用" in:stack];
+    if(!rows.count) {
+        UIControl *emptyRow=[LCOrbitSettingsViews rowWithTitle:@"暂无已安装的应用"
+                                                         value:nil symbol:nil badgeColor:nil
+                                                   destructive:NO showChevron:NO theme:theme
+                                                        target:nil action:NULL];
+        [rows addObject:emptyRow];
+    }
+    UIView *card=FMCreateGroupedCard(rows,apps.count?68:16);
+    if(card) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"应用兼容性" card:card theme:theme]];
 }
 - (void)guestUIKitDiagnosticsChanged:(UISegmentedControl *)control {
     [LCOrbitGuestUIKitDiagnostics setEnabled:control.selectedSegmentIndex==1];
@@ -6248,16 +6338,30 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
 }
 
 - (void)perAppPage:(UIStackView*)s {
-    [self section:FMHostUI()?@"LC 主界面独立设置":@"当前 App 独立设置" sub:GuestID() in:s];
-    [self settingSwitch:s title:@"启用独立设置" key:[@"override." stringByAppendingString:GuestID()] defaultValue:NO tag:7];
-    [self spacer:s size:4];
-    [self section:@"外观与位置" sub:nil in:s];
-    [self settingSlider:s title:@"当前 App 微珠透明度" key:[@"appAlpha." stringByAppendingString:GuestID()] min:.20 max:1 def:FloatPref(@"idleAlpha",.72) tag:12];
-    [self settingSwitch:s title:@"双击展开（游戏防误触）" key:[@"doubleTap." stringByAppendingString:GuestID()] defaultValue:NO tag:8];
-    [self spacer:s size:4];
-    [self section:@"单任务切换行为" sub:nil in:s];
-    [self settingSwitch:s title:@"当前 App 切换前确认" key:AppPref() defaultValue:BoolPref(@"confirm",YES) tag:4];
+    LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
+    UIView *overrideCard=FMCreateGroupedCard(@[
+        [self switchRowWithTitle:@"启用独立设置" key:[@"override." stringByAppendingString:GuestID()] defaultValue:NO tag:7]
+    ],16);
+    if(overrideCard) {
+        [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:FMHostUI()?@"LC 主界面独立设置":@"当前 App 独立设置"
+                                                              card:overrideCard theme:theme]];
+    }
 
+    CGFloat alphaVal=Clamp(FloatPref([@"appAlpha." stringByAppendingString:GuestID()],FloatPref(@"idleAlpha",.72)),.20,1.0);
+    UIView *alphaRow=[self groupedSliderRowWithTitle:@"微珠透明度"
+                                           valueText:[NSString stringWithFormat:@"%ld%%",lround(alphaVal*100)]
+                                                 min:.20 max:1.0 value:alphaVal tag:12
+                                          continuous:YES releaseAction:NULL];
+    UIView *doubleTapRow=[self switchRowWithTitle:@"双击展开（游戏防误触）"
+                                              key:[@"doubleTap." stringByAppendingString:GuestID()]
+                                     defaultValue:NO tag:8];
+    UIView *appearanceCard=FMCreateGroupedCard(@[alphaRow,doubleTapRow],16);
+    if(appearanceCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"外观与位置" card:appearanceCard theme:theme]];
+
+    UIView *confirmCard=FMCreateGroupedCard(@[
+        [self switchRowWithTitle:@"当前 App 切换前确认" key:AppPref() defaultValue:BoolPref(@"confirm",YES) tag:4]
+    ],16);
+    if(confirmCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"单任务切换行为" card:confirmCard theme:theme]];
 }
 - (void)automaticPiPChanged:(UISwitch *)control {
     NSDictionary *app=objc_getAssociatedObject(control,@selector(automaticPiPChanged:));
@@ -6357,11 +6461,15 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     if(slider.tag==112) {
         CGFloat bottomGap=round(Clamp(slider.value,0,80));
         slider.value=bottomGap;
+        ((UILabel *)[slider.superview viewWithTag:LCOrbitSettingsSliderValueTag]).text=
+            [NSString stringWithFormat:@"%.0f",bottomGap];
         SetPref(@"adaptiveDockBottomGap",@(bottomGap));
         FMLog(@"adaptive-dock-position",[NSString stringWithFormat:@"bottom-gap=%.0f",bottomGap]);
         return;
     }
     if(slider.tag!=12) return;
+    ((UILabel *)[slider.superview viewWithTag:LCOrbitSettingsSliderValueTag]).text=
+        [NSString stringWithFormat:@"%ld%%",lround(slider.value*100)];
     SetPref([@"appAlpha." stringByAppendingString:GuestID()],@(slider.value));
     [self refreshOrbPreview];
     CGFloat alpha=BoolPref([@"override." stringByAppendingString:GuestID()],NO)?
@@ -6423,53 +6531,17 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     [self appendResetRow:stack title:@"恢复默认设置" action:@selector(resetStyle)];
 }
 - (void)appendResetRow:(UIStackView *)stack title:(NSString *)title action:(SEL)action {
-    UIView *row=[UIView new];
-    row.backgroundColor=FMThemeColor(FMColorSurface);
-    row.layer.cornerRadius=14;
-    UIControl *button=[UIControl new];
-    button.translatesAutoresizingMaskIntoConstraints=NO;
-    [row addSubview:button];
-    
-    UIView *badge=[UIView new];
-    badge.translatesAutoresizingMaskIntoConstraints=NO;
-    badge.layer.cornerRadius=8;
-    badge.layer.masksToBounds=YES;
-    badge.backgroundColor=[UIColor colorWithRed:255/255.0 green:59/255.0 blue:48/255.0 alpha:1.0];
-    [button addSubview:badge];
-    
-    UIImageSymbolConfiguration *config=[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
-    UIImage *baseImg=[UIImage systemImageNamed:@"arrow.counterclockwise" withConfiguration:config] ?: [UIImage systemImageNamed:@"arrow.counterclockwise"];
-    UIImageView *symbol=[[UIImageView alloc] initWithImage:
-        [baseImg imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
-    symbol.translatesAutoresizingMaskIntoConstraints=NO;
-    symbol.tintColor=UIColor.whiteColor;
-    symbol.contentMode=UIViewContentModeScaleAspectFit;
-    [badge addSubview:symbol];
-    
-    UILabel *label=[self label:title size:15.5 weight:UIFontWeightSemibold];
-    label.textColor=UIColor.systemRedColor;
-    label.translatesAutoresizingMaskIntoConstraints=NO;
-    [button addSubview:label];
-    
-    [NSLayoutConstraint activateConstraints:@[
-        [button.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
-        [button.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
-        [button.topAnchor constraintEqualToAnchor:row.topAnchor],
-        [button.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
-        [badge.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:14],
-        [badge.centerYAnchor constraintEqualToAnchor:button.centerYAnchor],
-        [badge.widthAnchor constraintEqualToConstant:32],
-        [badge.heightAnchor constraintEqualToConstant:32],
-        [symbol.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
-        [symbol.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
-        [symbol.widthAnchor constraintEqualToConstant:19],
-        [symbol.heightAnchor constraintEqualToConstant:19],
-        [label.leadingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:12],
-        [label.centerYAnchor constraintEqualToAnchor:button.centerYAnchor]
-    ]];
-    button.accessibilityLabel=title;
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [self addRow:row height:60 to:stack];
+    UIControl *row=[LCOrbitSettingsViews rowWithTitle:title
+                                                value:nil
+                                               symbol:nil
+                                           badgeColor:nil
+                                          destructive:YES
+                                          showChevron:NO
+                                                theme:FMCurrentSettingsTheme()
+                                               target:self
+                                               action:action];
+    UIView *card=FMCreateGroupedCard(@[row],16);
+    if(card) [stack addArrangedSubview:card];
 }
 - (void)resetStyle {
     UIViewController *top=self.settingsNavigation.topViewController?:self.settingsWindow.rootViewController;
@@ -6490,6 +6562,7 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
 }
 - (void)performResetAllSettings {
     [self resetDockSettings];
+    SetPref(@"petInBead",@NO);
     SetPref(@"showRestart",@YES);
     SetPref(@"haptic",@YES);
     FMStagePreference(@"hapticStrength",@(.5));
@@ -6957,6 +7030,23 @@ static BOOL sHasAttemptedAutoLaunch=NO;
         (!self.view.window.windowScene ||
          self.view.window.windowScene.activationState==UISceneActivationStateForegroundActive);
 }
+- (UIViewController *)visibleSelfUpdatePresenter {
+    if([self isSettingsRootVisible]) return self;
+    UIViewController *top=self.navigationController.topViewController;
+    if([top isKindOfClass:LCOrbitUpdateSettingsVC.class] && top.isViewLoaded &&
+       top.view.window && !top.view.window.hidden && !top.isBeingDismissed &&
+       !self.navigationController.isBeingDismissed &&
+       UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
+       (!top.view.window.windowScene ||
+        top.view.window.windowScene.activationState==UISceneActivationStateForegroundActive)) {
+        return top;
+    }
+    return nil;
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self rebuild];
+}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self tryAutomaticUpdatePrompt];
@@ -7143,7 +7233,8 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     [[FMManager shared] updateEasterEggSnowEffect];
 }
 - (void)presentUpdateResult:(NSString *)title message:(NSString *)message showRepository:(BOOL)showRepository {
-    if(![self isSettingsRootVisible] || self.presentedViewController) return;
+    UIViewController *presenter=[self visibleSelfUpdatePresenter];
+    if(!presenter || presenter.presentedViewController) return;
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:title
         message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleCancel handler:nil]];
@@ -7151,7 +7242,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
         style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             [self openRepository];
         }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 - (void)afterUpdatePrompt:(UIAlertController *)prompt perform:(dispatch_block_t)completion {
     if(prompt.presentingViewController) {
@@ -7167,7 +7258,8 @@ static BOOL sHasAttemptedAutoLaunch=NO;
 // Keep a short, cancellable window for reading the success message before
 // using LC's normal process relaunch path. The new dylib loads on cold start.
 - (void)offerRestartAfterVerifiedUpdate {
-    if(!FMHostUI() || ![self isSettingsRootVisible] || self.presentedViewController) {
+    UIViewController *presenter=[self visibleSelfUpdatePresenter];
+    if(!FMHostUI() || !presenter || presenter.presentedViewController) {
         [self presentUpdateResult:@"更新已完成"
             message:@"插件已安装并签名。请退出并重新打开 LC 以加载新版本；运行中的 Guest 也需重启。"
             showRepository:NO];
@@ -7177,6 +7269,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
         message:@"插件已安装并自动签名，约 3 秒后将自动重启 LC。\n运行中的 Guest 需要重新打开才能加载新版插件。"
         preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf=self;
+    __weak UIViewController *weakPresenter=presenter;
     __weak UIAlertController *weakAlert=alert;
     __block BOOL completed=NO;
     void (^restartNow)(void)=^{
@@ -7199,32 +7292,35 @@ static BOOL sHasAttemptedAutoLaunch=NO;
             completed=YES;
             [weakSelf afterUpdatePrompt:weakAlert perform:restartNow];
         }]];
-    [self presentViewController:alert animated:YES completion:^{
+    [presenter presentViewController:alert animated:YES completion:^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(3.0*NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             typeof(self) owner=weakSelf;
             if(completed || !owner || !FMHostUI() ||
                UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
-               owner.presentedViewController!=weakAlert) return;
+               weakPresenter.presentedViewController!=weakAlert) return;
             completed=YES;
             [owner afterUpdatePrompt:weakAlert perform:restartNow];
         });
     }];
 }
 - (void)downloadUpdateRelease:(NSDictionary *)candidate prompt:(UIAlertController *)prompt {
-    if(self.checkingUpdate || !FMHostUI() || ![self isSettingsRootVisible]) return;
+    UIViewController *presenter=[self visibleSelfUpdatePresenter];
+    if(self.checkingUpdate || !FMHostUI() || !presenter) return;
     NSDictionary *release=[LCOrbitUpdateRelease validatedRelease:candidate error:nil];
     if(!release || ![LCOrbitUpdateRelease isNewerRelease:release thanVersion:FM_MENU_VERSION]) return;
     self.checkingUpdate=YES;
     self.updateStatusLabel.text=@"正在连接 GitHub…";
     __weak typeof(self) weakSelf=self;
+    __weak UIViewController *weakPresenter=presenter;
     [self afterUpdatePrompt:prompt perform:^{
         typeof(self) owner=weakSelf;
-        if(!owner) return;
+        UIViewController *hostPresenter=weakPresenter ?: [owner visibleSelfUpdatePresenter];
+        if(!owner || !hostPresenter) { owner.checkingUpdate=NO; return; }
         UIAlertController *progressAlert=[UIAlertController alertControllerWithTitle:@"下载插件"
             message:@"正在连接 GitHub…" preferredStyle:UIAlertControllerStyleAlert];
         owner.updateDownloadAlert=progressAlert;
-        [owner presentViewController:progressAlert animated:YES completion:nil];
+        [hostPresenter presentViewController:progressAlert animated:YES completion:nil];
         [LCOrbitGitHub downloadReleaseAsset:[NSURL URLWithString:release[@"downloadURL"]]
             progress:^(int64_t received,int64_t expected) {
                 dispatch_async(dispatch_get_main_queue(),^{
@@ -7268,7 +7364,8 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     }];
 }
 - (void)offerUpdateRelease:(NSDictionary *)release automatic:(BOOL)automatic {
-    if(!FMHostUI() || ![self isSettingsRootVisible] || self.presentedViewController || self.checkingUpdate) return;
+    UIViewController *presenter=automatic?([self isSettingsRootVisible]?self:nil):[self visibleSelfUpdatePresenter];
+    if(!FMHostUI() || !presenter || presenter.presentedViewController || self.checkingUpdate) return;
     if(automatic && !BoolPref(@"autoCheckUpdate",YES)) return;
     NSString *version=release[@"version"];
     if(automatic) {
@@ -7297,7 +7394,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
         if(handled) return;handled=YES;
         [weakSelf downloadUpdateRelease:release prompt:weakAlert];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 - (void)tryAutomaticUpdatePrompt {
     if(!BoolPref(@"autoCheckUpdate",YES)) return;
@@ -7337,7 +7434,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
             NSDictionary *accepted=release?FMCacheUpdateRelease(release,sequence):nil;
             owner.checkingUpdate=NO;
             owner.updateStatusLabel.text=@"检查微珠最新发布版";
-            if(!owner || ![owner isSettingsRootVisible]) return;
+            if(!owner || ![owner visibleSelfUpdatePresenter]) return;
             if(!accepted) {
                 [owner presentUpdateResult:@"检查更新失败" message:error.localizedDescription?:@"无法获取 GitHub 最新发布信息。" showRepository:YES];
             } else if(![LCOrbitUpdateRelease isNewerRelease:accepted thanVersion:FM_MENU_VERSION]) {
@@ -7347,6 +7444,52 @@ static BOOL sHasAttemptedAutoLaunch=NO;
             } else [owner offerUpdateRelease:accepted automatic:NO];
         });
     });
+}
+- (void)openThemeSettings {
+    FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"theme"];
+    [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)openThemeColors {
+    FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"color"];
+    [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)pickInterfaceForm {
+    BOOL petMode=BoolPref(@"petInBead",NO);
+    __weak typeof(self) weakSelf=self;
+    [LCOrbitValuePickerSheet presentFrom:self
+                                   title:@"形态"
+                                 options:LCOrbitInterfaceFormOptions()
+                           selectedIndex:petMode?1:0
+                                   theme:FMCurrentSettingsTheme()
+                                onSelect:^(NSInteger index) {
+        SetPref(@"petInBead",@(index==1));
+        [[FMManager shared] refreshUI];
+        [weakSelf rebuild];
+    }];
+}
+- (void)openDockFromRoot {
+    [[FMManager shared] openDock];
+}
+- (void)openPetSettings {
+    LCOrbitPetSettingsVC *pet=[[LCOrbitPetSettingsVC alloc] initWithTheme:FMCurrentSettingsTheme()];
+    __weak typeof(self) weakSelf=self;
+    pet.onPetSettingsChanged=^{
+        [[FMManager shared] refreshOrbPreview];
+        [weakSelf rebuild];
+    };
+    [self.navigationController pushViewController:pet animated:YES];
+}
+- (void)openMultitaskSettings {
+    FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"multitask"];
+    [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)openScreenSettings {
+    FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"screen"];
+    [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)openAppSwitchSettings {
+    FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"appswitch"];
+    [self.navigationController pushViewController:detail animated:YES];
 }
 - (void)openCompatibility {
     FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"compatibility"];
@@ -7364,6 +7507,43 @@ static BOOL sHasAttemptedAutoLaunch=NO;
 - (void)openDiagnostics {
     FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"diagnostics"];
     [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)openBackupCenter {
+    LCOrbitBackupCenterVC *backup=[[LCOrbitBackupCenterVC alloc] initWithTheme:FMCurrentSettingsTheme()];
+    [self.navigationController pushViewController:backup animated:YES];
+}
+- (void)openUpdateSettings {
+    LCOrbitUpdateSettingsVC *upd=[[LCOrbitUpdateSettingsVC alloc] initWithTheme:FMCurrentSettingsTheme()];
+    __weak typeof(self) weakSelf=self;
+    upd.onAutoCheckChanged=^(BOOL enabled) {
+        FMManager *mgr=[FMManager shared];
+        [mgr syncAutomaticUpdateTimer];
+        if(enabled) [mgr checkOrbUpdateIfNeeded];
+        else {
+            mgr.orbUpdateAvailable=NO;
+            [mgr applyOrbUpdateIndicator];
+        }
+        [mgr refreshOrbPreview];
+        [weakSelf rebuild];
+    };
+    upd.onCheckSelfUpdate=^(UIViewController *presenter) {
+        (void)presenter;
+        [weakSelf checkForUpdates];
+    };
+    [self.navigationController pushViewController:upd animated:YES];
+}
+- (void)confirmTakeOverLCUC {
+    if(self.presentedViewController) return;
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"接管 LCUpdateChecker？"
+        message:@"将由微珠接管宠物、备份与更新检测模块，原重复画面不再同时自启。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf=self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"接管" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        SetPref(@"lcucTakenOver",@YES);
+        [weakSelf rebuild];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)openSharedTweaks {
     if(!FMHostUI()) return;
@@ -7386,141 +7566,160 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     UIStackView *stack=[UIStackView new];
     stack.axis=UILayoutConstraintAxisVertical;
     stack.alignment=UIStackViewAlignmentFill;
-    stack.spacing=12;
+    stack.spacing=20;
     stack.translatesAutoresizingMaskIntoConstraints=NO;
     [scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:18],
-        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-18],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16],
         [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:18],
         [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-36],
-        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-36]
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]
     ]];
     FMManager *manager=[FMManager shared];
-    // Display/Appearance and Interaction are inline on the root settings
-    // page. Less frequently used management sections navigate.
-    [manager populateSettingsCategory:@"appearance" stack:stack];
-    UIView *gap=[UIView new];[gap.heightAnchor constraintEqualToConstant:12].active=YES;
-    [stack addArrangedSubview:gap];
-    [manager populateSettingsCategory:@"behavior" stack:stack];
-    UIView *secondGap=[UIView new];
-    [secondGap.heightAnchor constraintEqualToConstant:12].active=YES;
-    [stack addArrangedSubview:secondGap];
-    [manager section:@"管理与支持" sub:nil in:stack];
-    UIControl *apps=[self navigationRow:@"应用管理" subtitle:FMHostUI()?@"收藏、排序、自动画中画与独立设置":@"收藏、排序与独立设置"
-                               symbol:@"square.stack.3d.up.fill"
-                           badgeColor:[UIColor colorWithRed:0/255.0 green:122/255.0 blue:255/255.0 alpha:1.0]
-                               action:@selector(openApps)];
-    [apps.heightAnchor constraintEqualToConstant:60].active=YES;
-    UIControl *compatibility=[self navigationRow:@"应用兼容性" subtitle:@"按 App 选择兼容性启动方式"
-        symbol:@"checkmark.shield.fill"
-        badgeColor:[UIColor colorWithRed:255/255.0 green:149/255.0 blue:0/255.0 alpha:1.0]
-        action:@selector(openCompatibility)];
-    [compatibility.heightAnchor constraintEqualToConstant:60].active=YES;
+    LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
+
+    if(LCOrbitShouldPauseForLCUCCoexistence(LCOrbitIsLCUCManagerLoaded(), BoolPref(@"lcucTakenOver",NO))) {
+        UIControl *coexistRow=[LCOrbitSettingsViews rowWithTitle:@"检测到 LCUpdateChecker，已暂停重复功能"
+                                                           value:@"接管"
+                                                          symbol:@"exclamationmark.triangle.fill"
+                                                      badgeColor:[UIColor colorWithRed:1 green:149/255.0 blue:0 alpha:1]
+                                                     destructive:NO showChevron:YES theme:theme
+                                                          target:self action:@selector(confirmTakeOverLCUC)];
+        UIView *coexistCard=FMCreateGroupedCard(@[coexistRow],58);
+        if(coexistCard) [stack addArrangedSubview:coexistCard];
+    }
+
+    // 1. 界面设置
+    NSInteger appearanceMode=[HostDefaults() integerForKey:Pref(@"appearanceMode")];
+    BOOL petMode=BoolPref(@"petInBead",NO);
+    UIControl *themeRow=[self navigationRow:@"主题设置"
+                                   subtitle:LCOrbitAppearanceModeLabel(appearanceMode)
+                                     symbol:@"sun.max.fill"
+                                 badgeColor:[UIColor colorWithRed:142/255.0 green:142/255.0 blue:147/255.0 alpha:1]
+                                     action:@selector(openThemeSettings)];
+    UIControl *formRow=[self navigationRow:@"形态"
+                                  subtitle:LCOrbitInterfaceFormLabel(petMode)
+                                    symbol:@"rectangle.on.rectangle.angled"
+                                badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1]
+                                    action:@selector(pickInterfaceForm)];
+    UIControl *formTargetRow=nil;
+    if(!petMode) {
+        formTargetRow=[self navigationRow:@"侧边栏"
+                                 subtitle:@"微珠形态"
+                                   symbol:@"sidebar.left"
+                               badgeColor:[UIColor colorWithRed:94/255.0 green:92/255.0 blue:230/255.0 alpha:1]
+                                   action:@selector(openDockFromRoot)];
+    } else {
+        NSString *petName=StringPref(@"petSelectedName",@"");
+        formTargetRow=[self navigationRow:@"宠物"
+                                 subtitle:(petName.length?petName:nil)
+                                   symbol:@"pawprint.fill"
+                               badgeColor:[UIColor colorWithRed:1 green:149/255.0 blue:0 alpha:1]
+                                   action:@selector(openPetSettings)];
+    }
+    UIControl *colorRow=[self navigationRow:@"主题色"
+                                   subtitle:nil
+                                     symbol:@"paintpalette.fill"
+                                 badgeColor:[UIColor colorWithRed:1 green:45/255.0 blue:85/255.0 alpha:1]
+                                     action:@selector(openThemeColors)];
+    UIView *interfaceCard=FMCreateGroupedCard(@[themeRow,formRow,formTargetRow,colorRow],58);
+    if(interfaceCard) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"界面设置" card:interfaceCard theme:theme]];
+
+    // 2. 通用设置
+    UIControl *multitaskRow=[self navigationRow:@"多任务"
+                                       subtitle:([LCOrbitMultitask isEnabled]?@"开":@"关")
+                                         symbol:@"square.on.square"
+                                     badgeColor:[UIColor colorWithRed:0 green:122/255.0 blue:1 alpha:1]
+                                         action:@selector(openMultitaskSettings)];
+    UIControl *screenRow=[self navigationRow:@"屏幕"
+                                    subtitle:nil
+                                      symbol:@"iphone"
+                                  badgeColor:[UIColor colorWithRed:1 green:149/255.0 blue:0 alpha:1]
+                                      action:@selector(openScreenSettings)];
+    UIControl *appSwitchRow=[self navigationRow:@"应用切换"
+                                       subtitle:nil
+                                         symbol:@"square.grid.2x2.fill"
+                                     badgeColor:[UIColor colorWithRed:0 green:199/255.0 blue:190/255.0 alpha:1]
+                                         action:@selector(openAppSwitchSettings)];
+    UIView *generalCard=FMCreateGroupedCard(@[multitaskRow,screenRow,appSwitchRow],58);
+    if(generalCard) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"通用设置" card:generalCard theme:theme]];
+
+    // 3. 管理与支持
+    UIControl *apps=[self navigationRow:@"应用管理" subtitle:nil
+                                 symbol:@"square.stack.3d.up.fill"
+                             badgeColor:[UIColor colorWithRed:0 green:122/255.0 blue:1 alpha:1]
+                                 action:@selector(openApps)];
+    UIControl *compatibility=[self navigationRow:@"应用兼容性" subtitle:nil
+                                          symbol:@"checkmark.shield.fill"
+                                      badgeColor:[UIColor colorWithRed:52/255.0 green:199/255.0 blue:89/255.0 alpha:1]
+                                          action:@selector(openCompatibility)];
     UIControl *shared=nil;
     if(FMHostUI()) {
-        shared=[self navigationRow:@"插件管理" subtitle:@"按 App 分配、启停和批量共享"
-                                   symbol:@"puzzlepiece.extension.fill"
-                               badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1.0]
-                                   action:@selector(openSharedTweaks)];
-        [shared.heightAnchor constraintEqualToConstant:60].active=YES;
+        shared=[self navigationRow:@"插件管理" subtitle:nil
+                            symbol:@"puzzlepiece.extension.fill"
+                        badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1]
+                            action:@selector(openSharedTweaks)];
     }
-    UIControl *logs=[self navigationRow:@"诊断日志" subtitle:@"查看、导出和清除运行日志"
-                               symbol:@"waveform.path.ecg.rectangle.fill"
-                           badgeColor:[UIColor colorWithRed:175/255.0 green:82/255.0 blue:222/255.0 alpha:1.0]
-                               action:@selector(openDiagnostics)];
-    [logs.heightAnchor constraintEqualToConstant:60].active=YES;
+    UIControl *logs=[self navigationRow:@"诊断日志" subtitle:nil
+                                 symbol:@"waveform.path.ecg.rectangle.fill"
+                             badgeColor:[UIColor colorWithRed:175/255.0 green:82/255.0 blue:222/255.0 alpha:1]
+                                 action:@selector(openDiagnostics)];
+    UIControl *backup=[self navigationRow:@"备份管理" subtitle:nil
+                                   symbol:@"icloud.and.arrow.up.fill"
+                               badgeColor:[UIColor colorWithRed:90/255.0 green:200/255.0 blue:250/255.0 alpha:1]
+                                   action:@selector(openBackupCenter)];
     NSMutableArray<UIView *> *mgmtRows=[NSMutableArray array];
     if(apps) [mgmtRows addObject:apps];
     if(compatibility) [mgmtRows addObject:compatibility];
     if(shared) [mgmtRows addObject:shared];
     if(logs) [mgmtRows addObject:logs];
+    if(backup) [mgmtRows addObject:backup];
     UIView *mgmtCard=FMCreateGroupedCard(mgmtRows,58);
-    if(mgmtCard) [stack addArrangedSubview:mgmtCard];
-    UIView *space=[UIView new];[space.heightAnchor constraintEqualToConstant:14].active=YES;
-    [stack addArrangedSubview:space];
-    [manager appendResetStyleRow:stack];
-    // Keep About/Updates at the very bottom, below Reset as requested.
-    UIView *aboutGap=[UIView new];
-    [aboutGap.heightAnchor constraintEqualToConstant:14].active=YES;
-    [stack addArrangedSubview:aboutGap];
-    [manager section:@"配置与更新" sub:nil in:stack];
-    NSString *version=[NSString stringWithFormat:@"v%@ · %@",FM_MENU_VERSION,FMCommitSummary()];
+    if(mgmtCard) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"管理与支持" card:mgmtCard theme:theme]];
+
+    // 4. 配置与更新
+    NSString *version=[NSString stringWithFormat:@"v%@",FM_MENU_VERSION];
     UIControl *versionRow=[self navigationRow:@"当前版本" subtitle:version
-        symbol:@"info.circle.fill"
-        badgeColor:[UIColor colorWithRed:142/255.0 green:142/255.0 blue:147/255.0 alpha:1.0]
-        action:NULL];
+                                       symbol:@"info.circle.fill"
+                                   badgeColor:[UIColor colorWithRed:142/255.0 green:142/255.0 blue:147/255.0 alpha:1]
+                                       action:NULL];
     versionRow.userInteractionEnabled=YES;
     [versionRow addTarget:self action:@selector(versionRowTapped:) forControlEvents:UIControlEventTouchUpInside];
     UILongPressGestureRecognizer *press=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleEasterEggPress:)];
     press.minimumPressDuration=0.55;
     [versionRow addGestureRecognizer:press];
-    [versionRow.heightAnchor constraintEqualToConstant:60].active=YES;
-    UIControl *autoUpdateRow=[self navigationRow:@"自动检测更新" subtitle:nil
-        symbol:@"arrow.triangle.2.circlepath"
-        badgeColor:[UIColor colorWithRed:52/255.0 green:199/255.0 blue:89/255.0 alpha:1.0]
-        action:NULL];
-    autoUpdateRow.userInteractionEnabled=YES;
-    autoUpdateRow.isAccessibilityElement=NO;
-    UISwitch *autoUpdateSwitch=[UISwitch new];
-    autoUpdateSwitch.on=BoolPref(@"autoCheckUpdate",YES);
-    autoUpdateSwitch.tag=25;
-    autoUpdateSwitch.onTintColor=FMSwitchGreen();
-    autoUpdateSwitch.accessibilityLabel=@"自动检测更新";
-    autoUpdateSwitch.translatesAutoresizingMaskIntoConstraints=NO;
-    [autoUpdateSwitch addTarget:manager action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
-    [autoUpdateRow addSubview:autoUpdateSwitch];
-    [NSLayoutConstraint activateConstraints:@[
-        [autoUpdateRow.heightAnchor constraintEqualToConstant:60],
-        [autoUpdateSwitch.trailingAnchor constraintEqualToAnchor:autoUpdateRow.trailingAnchor constant:-16],
-        [autoUpdateSwitch.centerYAnchor constraintEqualToAnchor:autoUpdateRow.centerYAnchor]
-    ]];
-    for(UIView *view in autoUpdateRow.subviews)
-        if([view isKindOfClass:UIStackView.class])
-            [view.trailingAnchor constraintLessThanOrEqualToAnchor:autoUpdateSwitch.leadingAnchor constant:-10].active=YES;
-    UIControl *checkRow=[self navigationRow:@"检测更新"
-        subtitle:self.checkingUpdate?@"正在检查最新发布版…":@"检查微珠最新发布版"
-        symbol:@"arrow.triangle.2.circlepath.circle.fill"
-        badgeColor:[UIColor colorWithRed:52/255.0 green:199/255.0 blue:89/255.0 alpha:1.0]
-        action:@selector(checkForUpdates)];
-    [checkRow.heightAnchor constraintEqualToConstant:60].active=YES;
-    UIControl *backupRow=[self navigationRow:@"备份配置"
-        subtitle:@"导出并覆盖保存到 iCloud 云盘 (JSON)"
-        symbol:@"icloud.and.arrow.up.fill"
-        badgeColor:[UIColor colorWithRed:0/255.0 green:122/255.0 blue:255/255.0 alpha:1.0]
-        action:@selector(backupConfigToiCloud)];
-    [backupRow.heightAnchor constraintEqualToConstant:60].active=YES;
-    UIControl *restoreRow=[self navigationRow:@"恢复配置"
-        subtitle:@"从 iCloud 云盘备份中选择并导入设置"
-        symbol:@"icloud.and.arrow.down.fill"
-        badgeColor:[UIColor colorWithRed:255/255.0 green:149/255.0 blue:0/255.0 alpha:1.0]
-        action:@selector(restoreConfigFromiCloud)];
-    [restoreRow.heightAnchor constraintEqualToConstant:60].active=YES;
+
+    UIControl *updateRow=[self navigationRow:@"更新设置"
+                                    subtitle:(BoolPref(@"autoCheckUpdate",YES)?@"自动":@"手动")
+                                      symbol:@"arrow.triangle.2.circlepath"
+                                  badgeColor:[UIColor colorWithRed:52/255.0 green:199/255.0 blue:89/255.0 alpha:1]
+                                      action:@selector(openUpdateSettings)];
     UIControl *access=nil;
     if(FMHostUI()) {
-        access=[self navigationRow:@"GitHub 访问" subtitle:@"账号、Token 与连接验证"
-            symbol:@"key.fill"
-            badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1.0]
-            action:@selector(openGitHub)];
-        [access.heightAnchor constraintEqualToConstant:60].active=YES;
+        BOOL hasToken=[LCOrbitGitHub hasTokenWithError:nil];
+        access=[self navigationRow:@"GitHub 访问"
+                          subtitle:(hasToken?@"已配置":@"未配置")
+                            symbol:@"key.fill"
+                        badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1]
+                            action:@selector(openGitHub)];
     }
     UIControl *repository=[self navigationRow:@"GitHub 仓库"
-        subtitle:@"github.com/dompling/LC-SS-widget-export"
-        symbol:@"link.circle.fill"
-        badgeColor:[UIColor colorWithRed:0/255.0 green:122/255.0 blue:255/255.0 alpha:1.0]
-        action:@selector(openRepository)];
-    [repository.heightAnchor constraintEqualToConstant:60].active=YES;
+                                     subtitle:nil
+                                       symbol:@"link.circle.fill"
+                                   badgeColor:[UIColor colorWithRed:0 green:122/255.0 blue:1 alpha:1]
+                                       action:@selector(openRepository)];
     NSMutableArray<UIView *> *configRows=[NSMutableArray array];
     if(versionRow) [configRows addObject:versionRow];
-    if(autoUpdateRow) [configRows addObject:autoUpdateRow];
-    if(checkRow) [configRows addObject:checkRow];
-    if(backupRow) [configRows addObject:backupRow];
-    if(restoreRow) [configRows addObject:restoreRow];
+    if(updateRow) [configRows addObject:updateRow];
     if(access) [configRows addObject:access];
     if(repository) [configRows addObject:repository];
     UIView *configCard=FMCreateGroupedCard(configRows,58);
-    if(configCard) [stack addArrangedSubview:configCard];
-    [manager note:@"" in:stack];
+    if(configCard) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"配置与更新" card:configCard theme:theme]];
+
+    // 底部：恢复默认设置
+    [manager appendResetStyleRow:stack];
+
     dispatch_async(dispatch_get_main_queue(), ^{
         if(self.contentScroll!=scroll || !scroll.window) return;
         [scroll layoutIfNeeded];
@@ -7540,7 +7739,9 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     if(@available(iOS 11.0, *)) {
         self.navigationItem.largeTitleDisplayMode=UINavigationItemLargeTitleDisplayModeNever;
     }
-    NSDictionary *titles=@{@"appearance":@"显示与外观",@"behavior":@"交互与切换",
+    NSDictionary *titles=@{@"theme":@"主题设置",@"color":@"主题色",
+                           @"multitask":@"多任务",@"screen":@"屏幕",@"appswitch":@"应用切换",
+                           @"appearance":@"主题设置",@"behavior":@"多任务",
                            @"apps":@"应用管理",@"compatibility":@"应用兼容性",@"diagnostics":@"诊断日志",@"github":@"GitHub 访问"};
     self.title=titles[self.sectionKey]?:@"设置";
     self.view.backgroundColor=FMThemeColor(FMColorBackground);
@@ -7585,35 +7786,45 @@ static BOOL sHasAttemptedAutoLaunch=NO;
 - (void)populateGitHub:(UIStackView *)stack {
     if(!FMHostUI()) return;
     FMManager *manager=[FMManager shared];
+    LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
     NSError *accountError=nil,*tokenError=nil;
     NSString *account=[LCOrbitGitHub accountWithError:&accountError];
     BOOL hasToken=[LCOrbitGitHub hasTokenWithError:&tokenError];
-    [manager section:@"访问配置" sub:@"账号可选，用于核对 Token 对应的用户。凭据仅保存在 LC 宿主钥匙串中。" in:stack];
-    UILabel *accountLabel=[manager label:[@"账号：" stringByAppendingString:account.length?account:@"未配置"]
-        size:14 weight:UIFontWeightRegular];
-    [stack addArrangedSubview:accountLabel];
-    UILabel *tokenLabel=[manager label:hasToken?@"Token：已保存":@"Token：未配置"
-        size:14 weight:UIFontWeightRegular];
-    [stack addArrangedSubview:tokenLabel];
-    if(accountError || tokenError) {
-        UILabel *failure=[manager label:@"无法读取钥匙串配置，请重新配置或清除后重试。"
-            size:13 weight:UIFontWeightRegular];
-        failure.textColor=FMThemeColor(FMColorSecondary);
-        [stack addArrangedSubview:failure];
-    }
-    NSArray *titles=@[@"编辑账号与 Token",self.checkingGitHub?@"正在验证连接…":@"验证连接",@"清除凭据"];
-    NSArray *icons=@[@"pencil",@"checkmark.shield",@"trash"];
-    NSArray *actions=@[NSStringFromSelector(@selector(editGitHubCredentials)),
-        NSStringFromSelector(@selector(verifyGitHubConnection)),NSStringFromSelector(@selector(clearGitHubCredentials))];
-    for(NSUInteger i=0;i<titles.count;i++) {
-        UIControl *row=(UIControl *)[manager rowForTitle:titles[i] icon:icons[i] height:54 action:NULL];
-        [row addTarget:self action:NSSelectorFromString(actions[i]) forControlEvents:UIControlEventTouchUpInside];
-        row.accessibilityLabel=titles[i];row.accessibilityTraits=UIAccessibilityTraitButton;
-        if(i==1) row.enabled=!self.checkingGitHub;
-        [manager addRow:row height:54 to:stack];
-    }
-    if(self.githubResult.length) {
-        UILabel *result=[manager label:self.githubResult size:13 weight:UIFontWeightRegular];
+
+    UIControl *accountRow=[LCOrbitSettingsViews rowWithTitle:@"账号"
+                                                       value:(account.length?account:@"未配置")
+                                                      symbol:nil badgeColor:nil
+                                                 destructive:NO showChevron:NO theme:theme
+                                                      target:nil action:NULL];
+    UIControl *tokenRow=[LCOrbitSettingsViews rowWithTitle:@"Token"
+                                                     value:(hasToken?@"已保存":@"未配置")
+                                                    symbol:nil badgeColor:nil
+                                               destructive:NO showChevron:NO theme:theme
+                                                    target:nil action:NULL];
+    UIView *statusCard=FMCreateGroupedCard(@[accountRow,tokenRow],16);
+    if(statusCard) [stack addArrangedSubview:statusCard];
+
+    UIControl *editRow=[LCOrbitSettingsViews rowWithTitle:@"编辑账号与 Token"
+                                                    value:nil symbol:nil badgeColor:nil
+                                              destructive:NO showChevron:YES theme:theme
+                                                   target:self action:@selector(editGitHubCredentials)];
+    UIControl *verifyRow=[LCOrbitSettingsViews rowWithTitle:(self.checkingGitHub?@"正在验证连接…":@"验证连接")
+                                                      value:nil symbol:nil badgeColor:nil
+                                                destructive:NO showChevron:YES theme:theme
+                                                     target:self action:@selector(verifyGitHubConnection)];
+    verifyRow.enabled=!self.checkingGitHub;
+    UIControl *clearRow=[LCOrbitSettingsViews rowWithTitle:@"清除凭据"
+                                                     value:nil symbol:nil badgeColor:nil
+                                               destructive:YES showChevron:YES theme:theme
+                                                    target:self action:@selector(clearGitHubCredentials)];
+    UIView *actionCard=FMCreateGroupedCard(@[editRow,verifyRow,clearRow],16);
+    if(actionCard) [stack addArrangedSubview:actionCard];
+
+    NSString *statusLine=nil;
+    if(accountError || tokenError) statusLine=@"无法读取钥匙串配置，请重新配置或清除后重试。";
+    else if(self.githubResult.length) statusLine=self.githubResult;
+    if(statusLine.length) {
+        UILabel *result=[manager label:statusLine size:13 weight:UIFontWeightRegular];
         result.textColor=FMThemeColor(FMColorSecondary);
         [stack addArrangedSubview:result];
     }
@@ -7727,15 +7938,15 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     UIStackView *stack=[UIStackView new];
     stack.axis=UILayoutConstraintAxisVertical;
     stack.alignment=UIStackViewAlignmentFill;
-    stack.spacing=12;
+    stack.spacing=20;
     stack.translatesAutoresizingMaskIntoConstraints=NO;
     [scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:18],
-        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-18],
-        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:20],
-        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-32],
-        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-36]
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:18],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-36],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]
     ]];
     if([self.sectionKey isEqualToString:@"github"]) [self populateGitHub:stack];
     else [[FMManager shared] populateSettingsCategory:self.sectionKey stack:stack];
@@ -7823,8 +8034,7 @@ static UILabel *FMDockLabel(NSString *text,CGFloat size,UIColor *color) {
     return FMDockLabelWithWeight(text,size,UIFontWeightRegular,color);
 }
 static CGFloat FMDockCardRadius(void) {
-    if(@available(iOS 26.0,*)) return 26;
-    return 14;
+    return 12;
 }
 // One row of a group: the content inset like a list row, a hairline above it and at
 // least minHeight tall. A row is only ever in the stack while it is on show (closing a
@@ -8414,7 +8624,6 @@ static UIView *FMDockCard(UIStackView *rows) {
 @property(nonatomic,strong) NSMutableArray<UIStackView *> *groupStacks;
 @property(nonatomic,strong) NSMutableArray<UIImageView *> *chevrons;
 @property(nonatomic,strong) NSMutableArray<UIControl *> *headers;
-@property(nonatomic,strong) UILabel *handleNote;
 @property(nonatomic,weak) CAGradientLayer *backdrop;
 @property(nonatomic,assign) NSInteger openGroup;
 @end
@@ -8649,26 +8858,75 @@ static UIView *FMDockCard(UIStackView *rows) {
     [self.preview reload];
     if(self.dockSettingsChanged) self.dockSettingsChanged();
 }
-// A segmented choice under an optional title; the stored number is the chosen index.
-- (UIView *)segmentRow:(NSString *)title items:(NSArray<NSString *> *)items key:(NSString *)key selected:(NSInteger)selected {
-    FMDockSegments *control=[[FMDockSegments alloc] initWithItems:items];
-    control.key=key;
-    control.selectedSegmentIndex=selected;
-    control.accessibilityLabel=title?:key;
-    [control addTarget:self action:@selector(segmentChanged:) forControlEvents:UIControlEventValueChanged];
-    if(!title) return FMDockRow(control,10,YES,52);
-    UIStackView *column=[[UIStackView alloc] initWithArrangedSubviews:@[FMDockLabelWithWeight(title,14.5,UIFontWeightMedium,FMThemeColor(FMColorText)),control]];
-    column.axis=UILayoutConstraintAxisVertical;
-    column.spacing=8;
-    return FMDockRow(column,10,YES,52);
+// A value row that opens a bottom picker sheet and writes the chosen option index.
+- (UIView *)valueRow:(NSString *)title items:(NSArray<NSString *> *)items key:(NSString *)key selected:(NSInteger)selected {
+    NSInteger clamped=(selected>=0 && (NSUInteger)selected<items.count)?selected:0;
+    UIControl *row=[LCOrbitSettingsViews rowWithTitle:title
+                                                value:items[(NSUInteger)clamped]
+                                               symbol:nil badgeColor:nil
+                                          destructive:NO showChevron:YES
+                                                theme:FMCurrentSettingsTheme()
+                                               target:self action:@selector(valueRowTapped:)];
+    row.backgroundColor=UIColor.clearColor;
+    if([row isKindOfClass:LCOrbitSettingsRowControl.class])
+        ((LCOrbitSettingsRowControl *)row).idleBackgroundColor=UIColor.clearColor;
+    objc_setAssociatedObject(row,"FMDockValueKey",key,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(row,"FMDockValueTitle",title,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(row,"FMDockValueItems",items,OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    UIView *line=[UIView new];
+    line.translatesAutoresizingMaskIntoConstraints=NO;
+    line.backgroundColor=[FMThemeColor(FMColorBorder) colorWithAlphaComponent:.38];
+    line.userInteractionEnabled=NO;
+    [row addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+        [line.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:20],
+        [line.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-20],
+        [line.topAnchor constraintEqualToAnchor:row.topAnchor],
+        [line.heightAnchor constraintEqualToConstant:1/UIScreen.mainScreen.scale]
+    ]];
+    return row;
+}
+- (NSInteger)currentIndexForDockValueKey:(NSString *)key {
+    if([key isEqualToString:@"orbHandleCombined"]) {
+        return LCOrbitDockHandleIndex(FMOrbHandleIsCapsule()?0:1, BoolPref(@"orbDropletPull",NO));
+    }
+    if([key isEqualToString:@"popAnimation"]) return FMPopMode();
+    if([key isEqualToString:@"clearGlass"]) return BoolPref(@"clearGlass",NO)?1:0;
+    return [HostDefaults() integerForKey:Pref(key)];
+}
+- (void)valueRowTapped:(UIControl *)row {
+    NSString *key=objc_getAssociatedObject(row,"FMDockValueKey");
+    NSString *title=objc_getAssociatedObject(row,"FMDockValueTitle");
+    NSArray<NSString *> *items=objc_getAssociatedObject(row,"FMDockValueItems");
+    if(!key || !items.count) return;
+    NSInteger current=[self currentIndexForDockValueKey:key];
+    __weak typeof(self) weakSelf=self;
+    __weak UIControl *weakRow=row;
+    [LCOrbitValuePickerSheet presentFrom:self
+                                   title:title?:@""
+                                 options:items
+                           selectedIndex:current
+                                   theme:FMCurrentSettingsTheme()
+                                onSelect:^(NSInteger index) {
+        typeof(self) strongSelf=weakSelf;
+        if(!strongSelf) return;
+        UILabel *valLabel=(UILabel *)[weakRow viewWithTag:LCOrbitSettingsValueLabelTag];
+        if(index>=0 && (NSUInteger)index<items.count) {
+            valLabel.text=items[(NSUInteger)index];
+            valLabel.hidden=NO;
+            weakRow.accessibilityLabel=[NSString stringWithFormat:@"%@，%@",title,items[(NSUInteger)index]];
+        }
+        FMDockSegments *proxy=[[FMDockSegments alloc] initWithItems:items];
+        proxy.key=key;
+        proxy.selectedSegmentIndex=index;
+        [strongSelf segmentChanged:proxy];
+    }];
 }
 // Rows are recorded in the order they are written and go into their group's stack only
 // while that group is open (see applyVisibilityAnimated:).
 - (void)add:(UIView *)row to:(UIStackView *)rows group:(FMDockGroup)group when:(FMDockWhen)when {
     [self.bodyRows addObject:@{@"view":row,@"stack":rows,@"group":@(group),@"when":@(when)}];
-}
-- (void)addNote:(NSString *)text to:(UIStackView *)rows group:(FMDockGroup)group {
-    [self add:FMDockRow(FMDockLabelWithWeight(text,12,UIFontWeightRegular,FMThemeColor(FMColorSecondary)),10,YES,0) to:rows group:group when:FMDockWhenAlways];
 }
 - (void)addSlider:(NSDictionary *)option to:(UIStackView *)rows group:(FMDockGroup)group when:(FMDockWhen)when {
     [self add:[self sliderRow:option] to:rows group:group when:when];
@@ -8688,21 +8946,14 @@ static UIView *FMDockCard(UIStackView *rows) {
     }
     [self.stack addArrangedSubview:FMDockCard(rows)];
 }
-// The bead has no place to set here: it is dragged on the screen itself.
 - (void)addPositionRows:(UIStackView *)rows {
     FMDockGroup group=FMDockGroupPosition;
     [self addSlider:FMDockOption(@"orbSnapDuration",nil) to:rows group:group when:FMDockWhenAlways];
     [self addSlider:FMDockOption(@"orbSnapDamping",nil) to:rows group:group when:FMDockWhenAlways];
-    [self addNote:@"微珠的位置不在这里调：在屏幕上直接把它拖到想放的地方，松手会吸到最近的一边。上面两项管松手吸边时的快慢和回弹。" to:rows group:group];
 }
 - (UIView *)handleCombinedRow {
-    NSInteger selected = 0;
-    if(BoolPref(@"orbDropletPull", NO)) {
-        selected = 2;
-    } else {
-        selected = FMOrbHandleIsCapsule() ? 0 : 1;
-    }
-    return [self segmentRow:nil items:@[@"胶囊",@"水滴",@"拉动水滴"] key:@"orbHandleCombined" selected:selected];
+    NSInteger selected=LCOrbitDockHandleIndex(FMOrbHandleIsCapsule()?0:1, BoolPref(@"orbDropletPull",NO));
+    return [self valueRow:@"把手样式" items:LCOrbitDockHandleOptions() key:@"orbHandleCombined" selected:selected];
 }
 - (void)addHandleRows:(UIStackView *)rows {
     FMDockGroup group=FMDockGroupHandle;
@@ -8722,17 +8973,6 @@ static UIView *FMDockCard(UIStackView *rows) {
     [self add:[self switchRow:@"红色呼吸灯" key:@"redBreathingLight" defaultValue:YES] to:rows group:group when:FMDockWhenAlways];
     [self add:[self switchRow:@"装饰呼吸灯" key:@"blueBreathingLight" defaultValue:NO] to:rows group:group when:FMDockWhenAlways];
     [self add:[self colorRow:@"呼吸灯颜色" key:@"orbGlowColor" defaultHex:@"#3899FF"] to:rows group:group when:FMDockWhenAlways];
-    UILabel *note=FMDockLabelWithWeight(nil,12,UIFontWeightRegular,FMThemeColor(FMColorSecondary));
-    self.handleNote=note;
-    [self applyHandleNote];
-    [self add:FMDockRow(note,10,YES,0) to:rows group:group when:FMDockWhenAlways];
-}
-- (void)applyHandleNote {
-    NSString *shape=FMOrbHandleIsCapsule()?
-        @"圆角越小，顶边越平越方，调到最大接近正半圆；柔和度决定拉出时它和屏幕边缘之间那截水滴颈的长短。":
-        @"凹角弧度与上下延长度控制水滴微珠两端与屏幕贴合的弧度与延展；柔和度越大，微珠和屏幕边缘连得越平缓。";
-    NSString *lightNote=@"\n拉动水滴：向内拉时微珠会拉成水滴，拉够后松手展开菜单；未拉够会回弹。关闭后使用菜单跟手展开。\n发光呼吸灯：开启后线条带有发光光晕效果，关闭不影响呼吸灯闪烁。\n红色呼吸灯：开启时检测到新版本会红灯呼吸闪烁提醒，关闭后哪怕有新版本也不闪烁（默认开启）。\n装饰呼吸灯：开启后微珠把手线条会一直呼吸闪烁，纯装饰美观（默认关闭）。\n呼吸灯颜色：自定义呼吸灯与光条线条的颜色，支持网格、光谱、滑块自由选取。";
-    self.handleNote.text=[shape stringByAppendingString:lightNote];
 }
 - (void)addOpacityRows:(UIStackView *)rows {
     FMDockGroup group=FMDockGroupOpacity;
@@ -8740,7 +8980,6 @@ static UIView *FMDockCard(UIStackView *rows) {
     [self add:[self switchRow:@"停手后自动淡化" key:@"idleFade" defaultValue:YES] to:rows group:group when:FMDockWhenAlways];
     [self addSlider:FMDockOption(@"fadeDelay",nil) to:rows group:group when:FMDockWhenFade];
     [self addSlider:FMDockOption(@"fadedOpacity",nil) to:rows group:group when:FMDockWhenFade];
-    [self addNote:@"停手一阵后，收起的微珠会慢慢淡到很淡，不挡视线；手一碰就亮回来。" to:rows group:group];
 }
 - (void)addTrayRows:(UIStackView *)rows {
     FMDockGroup group=FMDockGroupTray;
@@ -8757,14 +8996,13 @@ static UIView *FMDockCard(UIStackView *rows) {
     [self addSlider:FMDockOption(@"menuCompactIconSize",@"图标大小") to:rows group:group when:FMDockWhenCompact];
     [self addSlider:FMDockOption(@"menuListIconSize",@"图标大小") to:rows group:group when:FMDockWhenList];
     [self addSlider:FMDockOption(@"adaptiveDockIconSize",@"Dock 图标大小") to:rows group:group when:FMDockWhenAdaptive];
-    [self add:[self segmentRow:@"弹出动画" items:@[@"逐个",@"一起",@"关"] key:@"popAnimation" selected:FMPopMode()]
+    [self add:[self valueRow:@"弹出动画" items:LCOrbitPopAnimationOptions() key:@"popAnimation" selected:FMPopMode()]
            to:rows group:group when:FMDockWhenAlways];
     if(@available(iOS 26.0,*)) {
-        [self add:[self segmentRow:@"材质" items:@[@"标准玻璃",@"透明玻璃"] key:@"clearGlass" selected:BoolPref(@"clearGlass",NO)?1:0]
+        [self add:[self valueRow:@"材质" items:LCOrbitGlassMaterialOptions() key:@"clearGlass" selected:BoolPref(@"clearGlass",NO)?1:0]
                to:rows group:group when:FMDockWhenAlways];
     }
     [self addSlider:FMDockOption(@"glassTint",nil) to:rows group:group when:FMDockWhenAlways];
-    [self addNote:@"「上方常规圆角」开着时菜单上方是普通圆角、只有下方顺着屏幕边缘扫出去；关掉则上下都是对称的贴合弧。「上方留白」默认是 0，也就是只让开头部本身；想松一点往右调，嫌这点也多就往左调成负数，整块内容会往上提，一直提到贴着顶边。「预览底色跟随深浅」让上面那张预览卡在夜间换成深色底，看玻璃更接近真机；关掉就一直是浅色。\n展开后，长按某个 App 再上下滑，一块玻璃镜片会跟着手指走，松手切换，拖出菜单外松手则取消。App 很多时，把手指推到列表上下边缘，列表会自己滚动。" to:rows group:group];
 }
 - (void)addResetCard {
     UIControl *button=[UIControl new];
@@ -8893,26 +9131,21 @@ static UIView *FMDockCard(UIStackView *rows) {
 }
 - (void)segmentChanged:(FMDockSegments *)control {
     if([control.key isEqualToString:@"orbHandleCombined"]) {
-        NSInteger idx = control.selectedSegmentIndex;
-        if(idx == 0) {
-            SetPref(@"orbHandleStyle", @0);
-            SetPref(@"orbDropletPull", @NO);
-        } else if(idx == 1) {
-            SetPref(@"orbHandleStyle", @1);
-            SetPref(@"orbDropletPull", @NO);
-        } else {
-            SetPref(@"orbHandleStyle", @1);
-            SetPref(@"orbDropletPull", @YES);
-        }
-        [self applyHandleNote];
+        NSInteger style=0; BOOL pull=NO;
+        LCOrbitResolveDockHandleSelection(control.selectedSegmentIndex,&style,&pull);
+        SetPref(@"orbHandleStyle",@(style));
+        SetPref(@"orbDropletPull",@(pull));
         [self applyVisibilityAnimated:YES];
         [self.preview reload];
         if(self.dockSettingsChanged) self.dockSettingsChanged();
         return;
     }
-    SetPref(control.key,@(control.selectedSegmentIndex));
+    if([control.key isEqualToString:@"clearGlass"]) {
+        SetPref(@"clearGlass",@(control.selectedSegmentIndex==1));
+    } else {
+        SetPref(control.key,@(control.selectedSegmentIndex));
+    }
     if([control.key isEqualToString:@"orbHandleStyle"]) {
-        [self applyHandleNote];
         [self applyVisibilityAnimated:YES];
     }
     [self.preview reload];

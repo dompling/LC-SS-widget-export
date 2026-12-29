@@ -44,6 +44,7 @@ python3 "$ROOT/LCOrbit/Tests/check-guest-uikit-diagnostics.py"
 sh "$ROOT/LCOrbit/Tests/run-multitask-menu-tests.sh"
 sh "$ROOT/LCOrbit/Tests/run-host-settings-tests.sh"
 python3 "$ROOT/LCOrbit/Tests/check-host-gestures.py"
+sh "$ROOT/LCOrbit/Tests/run-settings-reorg-tests.sh"
 mkdir -p "$(dirname "$OUT")"
 xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -fobjc-arc -O2 \
     -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore \
@@ -70,6 +71,12 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitTweakCenterViews.m" \
     "$ROOT/LCOrbit/Core/LCOrbitSharedTweaksViewController.m" \
     "$ROOT/LCOrbit/Core/LCOrbitLogViewer.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitSettingsPolicy.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitSettingsViews.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitValuePickerSheet.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetSettingsVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateSettingsVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupCenterVC.m" \
     "$ROOT/LCFloatingMenu/LCFloatingMenu.m" \
     -o "$OUT"
 file "$OUT"
