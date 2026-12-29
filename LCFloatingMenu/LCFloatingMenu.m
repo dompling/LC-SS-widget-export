@@ -27,6 +27,7 @@
 #import "../LCOrbit/Core/LCOrbitMigration.h"
 #import "../LCOrbit/Core/LCOrbitUpdateSettingsVC.h"
 #import "../LCOrbit/Core/LCOrbitBackupCenterVC.h"
+#import "../LCOrbit/Core/LCOrbitAppDetailVC.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -5302,6 +5303,7 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
         [self compatibilityPage:s];
     } else if([category isEqualToString:@"apps"]) {
         [self managePage:s];
+        [self compatibilityPage:s];
         [self perAppPage:s];
     } else {
         UIControl *runLogs=[LCOrbitSettingsViews rowWithTitle:@"微珠运行日志"
@@ -6263,6 +6265,14 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         drag.minimumPressDuration=.35;
         drag.cancelsTouchesInView=YES;
         [row addGestureRecognizer:drag];
+        // Tapping the row body opens the App detail; the favorite circle and
+        // the auto-PiP switch keep their own controls, and the drag recognizer
+        // must win first or a long press would also count as a tap.
+        UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc]
+            initWithTarget:self action:@selector(manageRowTapped:)];
+        tap.cancelsTouchesInView=NO;
+        [tap requireGestureRecognizerToFail:drag];
+        [row addGestureRecognizer:tap];
         objc_setAssociatedObject(row,@selector(sortDrag:),app,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         row.accessibilityIdentifier=[@"fm.manage.row." stringByAppendingString:FMAppKey(app)];
         if(i+1<apps.count) {
@@ -6303,6 +6313,26 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         UIView *missingCard=FMCreateGroupedCard(missingRows,58);
         if(missingCard) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"未显示的收藏" card:missingCard theme:theme]];
     }
+}
+
+- (void)manageRowTapped:(UITapGestureRecognizer *)gesture {
+    if(gesture.state!=UIGestureRecognizerStateEnded) return;
+    UIView *row=gesture.view;
+    NSDictionary *app=row?objc_getAssociatedObject(row,@selector(sortDrag:)):nil;
+    if(!app) return;
+    // The favorite circle and the auto-PiP switch own their touches; only the
+    // row body opens the App detail.
+    UIView *hit=[gesture.view hitTest:[gesture locationInView:row] withEvent:nil];
+    for(UIView *view=hit;view && view!=row;view=view.superview) {
+        if([view isKindOfClass:UIControl.class] || [view isKindOfClass:UISwitch.class]) return;
+    }
+    LCOrbitAppDetailVC *detail=[[LCOrbitAppDetailVC alloc] initWithApp:app
+                                                                  theme:FMCurrentSettingsTheme()];
+    __weak typeof(self) weakSelf=self;
+    detail.onAppChanged=^{
+        [weakSelf updateSettingsContent];
+    };
+    [self.settingsNavigation pushViewController:detail animated:YES];
 }
 
 - (void)compatibilityPage:(UIStackView *)stack {
@@ -7496,7 +7526,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     BOOL petMode=BoolPref(@"petInBead",NO);
     __weak typeof(self) weakSelf=self;
     [LCOrbitValuePickerSheet presentFrom:self
-                                   title:@"形态"
+                                   title:@"侧边栏"
                                  options:LCOrbitInterfaceFormOptions()
                            selectedIndex:petMode?1:0
                                    theme:FMCurrentSettingsTheme()
@@ -7637,15 +7667,15 @@ static BOOL sHasAttemptedAutoLaunch=NO;
                                      symbol:@"sun.max.fill"
                                  badgeColor:[UIColor colorWithRed:142/255.0 green:142/255.0 blue:147/255.0 alpha:1]
                                      action:@selector(openThemeSettings)];
-    UIControl *formRow=[self navigationRow:@"形态"
+    UIControl *formRow=[self navigationRow:@"侧边栏"
                                   subtitle:LCOrbitInterfaceFormLabel(petMode)
-                                    symbol:@"rectangle.on.rectangle.angled"
-                                badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1]
+                                    symbol:@"sidebar.left"
+                                badgeColor:[UIColor colorWithRed:94/255.0 green:92/255.0 blue:230/255.0 alpha:1]
                                     action:@selector(pickInterfaceForm)];
     UIControl *formTargetRow=nil;
     if(!petMode) {
-        formTargetRow=[self navigationRow:@"侧边栏"
-                                 subtitle:@"微珠形态"
+        formTargetRow=[self navigationRow:@"微珠形态"
+                                 subtitle:nil
                                    symbol:@"sidebar.left"
                                badgeColor:[UIColor colorWithRed:94/255.0 green:92/255.0 blue:230/255.0 alpha:1]
                                    action:@selector(openDockFromRoot)];
@@ -7657,12 +7687,8 @@ static BOOL sHasAttemptedAutoLaunch=NO;
                                badgeColor:[UIColor colorWithRed:1 green:149/255.0 blue:0 alpha:1]
                                    action:@selector(openPetSettings)];
     }
-    UIControl *colorRow=[self navigationRow:@"主题色"
-                                   subtitle:nil
-                                     symbol:@"paintpalette.fill"
-                                 badgeColor:[UIColor colorWithRed:1 green:45/255.0 blue:85/255.0 alpha:1]
-                                     action:@selector(openThemeColors)];
-    UIView *interfaceCard=FMCreateGroupedCard(@[themeRow,formRow,formTargetRow,colorRow],58);
+    // 主题色收进「主题设置」子页，根页不再单独一行
+    UIView *interfaceCard=FMCreateGroupedCard(@[themeRow,formRow,formTargetRow],58);
     if(interfaceCard) [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"界面设置" card:interfaceCard theme:theme]];
 
     // 2. 通用设置
@@ -7689,10 +7715,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
                                  symbol:@"square.stack.3d.up.fill"
                              badgeColor:[UIColor colorWithRed:0 green:122/255.0 blue:1 alpha:1]
                                  action:@selector(openApps)];
-    UIControl *compatibility=[self navigationRow:@"应用兼容性" subtitle:nil
-                                          symbol:@"checkmark.shield.fill"
-                                      badgeColor:[UIColor colorWithRed:52/255.0 green:199/255.0 blue:89/255.0 alpha:1]
-                                          action:@selector(openCompatibility)];
+    // 应用兼容性并入「应用管理」子页，根页不再单独一行
     UIControl *shared=nil;
     if(FMHostUI()) {
         shared=[self navigationRow:@"插件管理" subtitle:nil
@@ -7710,7 +7733,6 @@ static BOOL sHasAttemptedAutoLaunch=NO;
                                    action:@selector(openBackupCenter)];
     NSMutableArray<UIView *> *mgmtRows=[NSMutableArray array];
     if(apps) [mgmtRows addObject:apps];
-    if(compatibility) [mgmtRows addObject:compatibility];
     if(shared) [mgmtRows addObject:shared];
     if(logs) [mgmtRows addObject:logs];
     if(backup) [mgmtRows addObject:backup];
@@ -7729,11 +7751,12 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     press.minimumPressDuration=0.55;
     [versionRow addGestureRecognizer:press];
 
-    UIControl *updateRow=[self navigationRow:@"更新设置"
-                                    subtitle:(BoolPref(@"autoCheckUpdate",YES)?@"自动":@"手动")
+    // 检测插件更新：黑色循环箭头样式，放在当前版本下面，不带右侧值
+    UIControl *updateRow=[self navigationRow:@"检测插件更新"
+                                    subtitle:nil
                                       symbol:@"arrow.triangle.2.circlepath"
                                   badgeColor:[UIColor colorWithRed:52/255.0 green:199/255.0 blue:89/255.0 alpha:1]
-                                      action:@selector(openUpdateSettings)];
+                                      action:@selector(checkForUpdates)];
     UIControl *access=nil;
     if(FMHostUI()) {
         BOOL hasToken=[LCOrbitGitHub hasTokenWithError:nil];
@@ -7797,7 +7820,33 @@ static BOOL sHasAttemptedAutoLaunch=NO;
         [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ]];
     self.contentScroll=scroll;
+    if([self.sectionKey isEqualToString:@"apps"]) {
+        // 右上角图标进「更新设置」页（无标题）
+        UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration
+            configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold];
+        UIImage *icon=[UIImage systemImageNamed:@"arrow.triangle.2.circlepath" withConfiguration:cfg];
+        UIBarButtonItem *btn=[[UIBarButtonItem alloc] initWithImage:icon
+                                                              style:UIBarButtonItemStylePlain
+                                                             target:self
+                                                             action:@selector(openUpdateSettingsFromApps)];
+        btn.accessibilityLabel=@"更新设置";
+        self.navigationItem.rightBarButtonItem=btn;
+    }
     [self rebuild];
+}
+- (void)openUpdateSettingsFromApps {
+    LCOrbitUpdateSettingsVC *upd=[[LCOrbitUpdateSettingsVC alloc] initWithTheme:FMCurrentSettingsTheme()];
+    upd.onAutoCheckChanged=^(BOOL enabled) {
+        FMManager *mgr=[FMManager shared];
+        [mgr syncAutomaticUpdateTimer];
+        if(enabled) [mgr checkOrbUpdateIfNeeded];
+        else {
+            mgr.orbUpdateAvailable=NO;
+            [mgr applyOrbUpdateIndicator];
+        }
+        [mgr refreshOrbPreview];
+    };
+    [self.navigationController pushViewController:upd animated:YES];
 }
 - (BOOL)isGitHubPageVisible {
     return FMHostUI() && [self.sectionKey isEqualToString:@"github"] && self.isViewLoaded &&

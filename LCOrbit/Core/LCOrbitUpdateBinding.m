@@ -86,6 +86,26 @@ static void SetEntry(NSString *key, NSString *bid, id value) {
     return OrbitUnifiedIgnoreEntries(self.candidates, UpdateDict(UpdateRead(@"ignoredVersions")), names);
 }
 
++ (NSString *)channelForBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return @"auto";
+    return OrbitChannelPref(UpdateDict(UpdateRead(@"channelPrefs")), bundleID);
+}
+
++ (void)setChannel:(NSString *)channel bundleID:(NSString *)bundleID {
+    if (!bundleID.length || !LCOrbitModulesEnabled()) return;
+    NSString *value = [channel isEqualToString:@"source"] || [channel isEqualToString:@"github"]
+        ? channel : @"auto";
+    @synchronized (self) {
+        SetEntry(@"channelPrefs", bundleID, value);
+    }
+    [LCOrbitUpdateEngine revalidate];
+}
+
++ (NSString *)ignoredVersionForBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return @"";
+    return OrbitSearchSafeString(UpdateDict(UpdateRead(@"ignoredVersions"))[bundleID]) ?: @"";
+}
+
 + (BOOL)isIgnored:(NSString *)bundleID version:(NSString *)version {
     if (OrbitBoolFlag(UpdateDict(self.candidates[bundleID]), @"ignored")) return YES;
     NSString *ignored = OrbitSearchSafeString(UpdateDict(UpdateRead(@"ignoredVersions"))[bundleID]);

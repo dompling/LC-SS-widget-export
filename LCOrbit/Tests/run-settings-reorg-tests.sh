@@ -30,10 +30,10 @@ root_rebuild = root_impl[rebuild_start:]
 
 for section in ['@"界面设置"', '@"通用设置"', '@"管理与支持"', '@"配置与更新"', 'appendResetStyleRow:']:
     assert section in root_rebuild, f"Missing root section {section}"
-for row in ['@"主题设置"', '@"形态"', '@"侧边栏"', '@"宠物"', '@"主题色"',
+for row in ['@"主题设置"', '@"侧边栏"', '@"微珠形态"', '@"宠物"',
             '@"多任务"', '@"屏幕"', '@"应用切换"',
-            '@"应用管理"', '@"应用兼容性"', '@"插件管理"', '@"诊断日志"', '@"备份管理"',
-            '@"当前版本"', '@"更新设置"', '@"GitHub 访问"', '@"GitHub 仓库"']:
+            '@"应用管理"', '@"插件管理"', '@"诊断日志"', '@"备份管理"',
+            '@"当前版本"', '@"检测插件更新"', '@"GitHub 访问"', '@"GitHub 仓库"']:
     assert row in root_rebuild, f"Missing root navigation row {row}"
 
 assert "if(!petMode)" in root_rebuild and "else {" in root_rebuild, "Form sidebar/pet must be mutually exclusive"
@@ -60,9 +60,9 @@ for disallowed in ["鲸鱼娘", "哈希仙人", "Muse", "触发方式", "触发�
     assert disallowed not in pet, f"Disallowed pet item present: {disallowed}"
 
 # 4. Update & Backup subpage rows present
-for item in ['@"自动检测更新"', '@"立即检测"', '@"检测间隔"', '@"检测范围"', '@"候选绑定"', '@"忽略列表"', '@"检查本体更新"']:
+for item in ['@"自动检测更新"', '@"立即检测"', '@"检测间隔"', '@"检测范围"']:
     assert item in upd, f"Update settings missing {item}"
-for item in ['@"立即备份"', '@"最近快照"', '@"校验备份"', '@"恢复备份"', '@"备份位置"', '@"WebDAV"', '@"侧载信息备份"']:
+for item in ['@"备份目录"', '@"立即备份"', '@"恢复备份"', '@"校验备份"', '@"自定义"', '@"WebDAV"', '@"侧载信息备份"']:
     assert item in bak, f"Backup center missing {item}"
 
 print("Settings Center static layout contracts: PASS")

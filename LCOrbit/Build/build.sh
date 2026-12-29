@@ -75,6 +75,7 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitLogViewer.m" \
     "$ROOT/LCOrbit/Core/LCOrbitSettingsPolicy.m" \
     "$ROOT/LCOrbit/Core/LCOrbitSettingsViews.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitAppDetailVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitValuePickerSheet.m" \
     "$ROOT/LCOrbit/Core/LCOrbitPetSettingsVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitPetManifest.m" \

@@ -25,7 +25,7 @@ inventory=page[page.index('NSArray<NSDictionary *> *apps=InstalledApps();'):]
 for gate in ['activeWindow', 'isManagingWindows', 'isEnabled', 'visibleApps', 'launchable', 'hidden', 'locked']:
     assert gate not in inventory, 'Compatibility inventory must not be gated by '+gate
 assert 'topInsetModeForBundle:' in page and 'guestTopInsetModeChanged:' in page
-assert '@"应用兼容性"' in menu and '@selector(openCompatibility)' in menu
+assert '@"应用兼容性"' in menu and 'compatibilityPage:' in menu
 assert '@"compatibility":@"应用兼容性"' in menu
 assert '当前 App 顶部布局' not in menu
 print('Compatibility settings source contracts: passed')
