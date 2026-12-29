@@ -154,12 +154,33 @@ static LCOrbitInstalledPet *BuildClawdInstalledPet(NSData *jsonData, NSString *f
 + (NSString *)activeStorageDirectory {
     id custom = [[LCOrbitStorage preferences] objectForKey:@"LCFloatingMenu.petStoragePath"];
     if ([custom isKindOfClass:NSString.class] && [(NSString *)custom length]) {
+        NSFileManager *fm = NSFileManager.defaultManager;
         NSString *p = (NSString *)custom;
+        // 旧版本存的是“…/用户选的文件夹/LCOrbitPets”，而用户选的那个文件夹本身就是宠物目录。
+        // 这里兜底折回父目录：只要那个 LCOrbitPets 目录不存在，或者它存在但里面没有任何主题
+        // （老逻辑建的空壳），就沿用父目录；已经往里面装过主题的老用户保持原样。
+        if ([p.lastPathComponent isEqualToString:@"LCOrbitPets"]) {
+            NSString *parent = p.stringByDeletingLastPathComponent;
+            BOOL pIsDir = NO, parentIsDir = NO;
+            BOOL pExists = [fm fileExistsAtPath:p isDirectory:&pIsDir];
+            BOOL parentUsable = parent.length &&
+                [fm fileExistsAtPath:parent isDirectory:&parentIsDir] && parentIsDir &&
+                [fm isReadableFileAtPath:parent];
+            if (parentUsable && (!pExists || ![self hasInstalledPetInDirectory:p])) return parent;
+        }
         BOOL isDir = NO;
-        if ([NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&isDir] && isDir &&
-            [NSFileManager.defaultManager isReadableFileAtPath:p]) return p;
+        if ([fm fileExistsAtPath:p isDirectory:&isDir] && isDir && [fm isReadableFileAtPath:p]) return p;
     }
     return [self defaultStorageDirectory];
+}
+
++ (BOOL)hasInstalledPetInDirectory:(NSString *)directory {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:directory error:NULL]) {
+        if ([name hasPrefix:@"."]) continue;
+        if ([self inspectFolderAtPath:[directory stringByAppendingPathComponent:name]]) return YES;
+    }
+    return NO;
 }
 
 + (NSArray<NSString *> *)searchRootDirectories {

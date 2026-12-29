@@ -30,7 +30,29 @@ NSArray<NSString *> *LCOrbitPetStoreSources(void) {
 }
 
 static NSString *const kPetBookmarkKey = @"LCFloatingMenu.petFolderBookmark";
+// 旧版本会把用户选的文件夹再拼一层 LCOrbitPets 子目录存进 kPetStoragePathKey，
+// 现在用户选的文件夹本身就是宠物目录，需要识别并回退掉这层历史后缀。
+static NSString *const kLegacyPetSubdirectory = @"LCOrbitPets";
 static NSURL *petFolderScope;
+
+// 把旧版本存下来的 “…/Pets/LCOrbitPets” 折回用户真正选的 “…/Pets”。
+// 只有当路径以 LCOrbitPets 结尾、子目录存在且为空（老逻辑建的壳）时才回退，
+// 已经往里面装过主题的老用户保持原样，避免它们丢文件。
+static NSString *LCOrbitResolvePetStoragePath(NSString *path) {
+    if (!path.length || ![path.lastPathComponent isEqualToString:kLegacyPetSubdirectory]) return path;
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    if (!parent.length) return path;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDir] || !isDir) return parent;
+    NSArray<NSString *> *children = [fm contentsOfDirectoryAtPath:path error:NULL];
+    if (!children.count) return parent;
+    return path;
+}
+
+static NSString *LCOrbitReadPetStoragePath(void) {
+    return LCOrbitResolvePetStoragePath(ReadPetString(kPetStoragePathKey));
+}
 
 void LCOrbitRestorePetStorageAccess(void) {
     if (petFolderScope || !LCOrbitModulesEnabled()) return;
@@ -44,7 +66,7 @@ void LCOrbitRestorePetStorageAccess(void) {
     if (![folder startAccessingSecurityScopedResource]) return;
     petFolderScope = folder;
     LCOrbitPreferences *prefs = [LCOrbitStorage preferences];
-    NSString *path = [folder.path stringByAppendingPathComponent:@"LCOrbitPets"];
+    NSString *path = LCOrbitResolvePetStoragePath(folder.path);
     if (![path isEqual:ReadPetString(kPetStoragePathKey)]) [prefs setObject:path forKey:kPetStoragePathKey];
     if (stale) {
         NSData *fresh = [folder bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
@@ -193,7 +215,8 @@ void LCOrbitRestorePetStorageAccess(void) {
     [petFolderScope stopAccessingSecurityScopedResource];
     petFolderScope = folder;
     LCOrbitPreferences *prefs = [LCOrbitStorage preferences];
-    [prefs setObject:[folder.path stringByAppendingPathComponent:@"LCOrbitPets"] forKey:kPetStoragePathKey];
+    // 用户选的文件夹本身就是宠物目录，直接存它，不再拼 LCOrbitPets 子目录。
+    [prefs setObject:(folder.path.length ? LCOrbitResolvePetStoragePath(folder.path) : nil) forKey:kPetStoragePathKey];
     [prefs setObject:[bookmark base64EncodedStringWithOptions:0] forKey:kPetBookmarkKey];
     [prefs synchronize];
     [[LCOrbitPetRuntime sharedRuntime] notifyParametersChanged];
@@ -207,11 +230,10 @@ void LCOrbitRestorePetStorageAccess(void) {
     BOOL scoped = [folder startAccessingSecurityScopedResource];
     NSData *bookmark = [folder bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
         includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
-    NSURL *root = [folder URLByAppendingPathComponent:@"LCOrbitPets" isDirectory:YES];
     NSFileManager *files = NSFileManager.defaultManager;
-    if (!scoped || !bookmark || ![files createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nil] ||
-        ![[files attributesOfItemAtPath:root.path error:nil].fileType isEqual:NSFileTypeDirectory] ||
-        ![files isWritableFileAtPath:root.path]) {
+    if (!scoped || !bookmark ||
+        ![[files attributesOfItemAtPath:folder.path error:nil].fileType isEqual:NSFileTypeDirectory] ||
+        ![files isWritableFileAtPath:folder.path]) {
         if (scoped) [folder stopAccessingSecurityScopedResource];
         [self showError:@"无法访问下载文件夹"];
         return;
@@ -222,7 +244,7 @@ void LCOrbitRestorePetStorageAccess(void) {
 - (void)openStorageOptions {
     [LCOrbitValuePickerSheet presentFrom:self title:@"存储位置"
         options:@[@"恢复默认存储", @"指定下载文件夹"]
-        selectedIndex:ReadPetString(kPetStoragePathKey).length ? 1 : 0
+        selectedIndex:LCOrbitReadPetStoragePath().length ? 1 : 0
         theme:self.theme onSelect:^(NSInteger index) {
             if (!LCOrbitModulesEnabled()) return;
             if (index == 0) {
@@ -381,7 +403,7 @@ void LCOrbitRestorePetStorageAccess(void) {
                                                                       theme:self.theme]];
     }
 
-    NSString *storagePath = ReadPetString(kPetStoragePathKey);
+    NSString *storagePath = LCOrbitReadPetStoragePath();
     UIControl *storageRow = [LCOrbitSettingsViews rowWithTitle:@"存储位置"
                                                          value:(storagePath.length ? storagePath : @"默认")
                                                         symbol:@"icloud.and.arrow.up.fill"

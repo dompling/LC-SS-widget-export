@@ -9,6 +9,7 @@
 #import "LCOrbitGuestService.h"
 #import "LCOrbitSettingsPolicy.h"
 #import "LCOrbitStorage.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import <Security/Security.h>
 
@@ -19,8 +20,6 @@ static NSString *const kBackupExcludeSSKey    = @"LCFloatingMenu.backupExcludeSi
 static NSString *const kBackupKeepOnlyKey     = @"LCFloatingMenu.backupKeepOnly";
 static NSString *const kBackupExcludeAppsKey  = @"LCFloatingMenu.backupExcludeApps";
 static NSString *const kBackupRestoreMirrorKey = @"LCFloatingMenu.backupRestoreMirror";
-
-static NSString *LCBackupDefaultFolderName(void) { return @"LiveContainer 备份"; }
 
 #pragma mark - 共享
 
@@ -101,25 +100,26 @@ static void LCBackupSetAppExcluded(NSString *identifier, BOOL excluded) {
     [[LCOrbitStorage preferences] synchronize];
 }
 
+/* 备份目录 = 系统文件夹选择器选中的那个文件夹本身（bookmark 解析），不再拼子目录。
+   没有 bookmark 时才回退旧路径偏好。 */
 static NSURL *LCBackupOpenFolder(void) {
+    NSURL *bookmarkFolder = [LCOrbitBackupSource openFolder:NULL];
+    if (bookmarkFolder) return bookmarkFolder;
     NSString *path = LCBackupPreferenceString(kBackupDirKey);
     if (!path.length) return nil;
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
-    if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) return url;
-    NSURL *bookmarkFolder = [LCOrbitBackupSource openFolder:NULL];
-    if (!bookmarkFolder) return nil;
-    NSURL *result = [bookmarkFolder URLByAppendingPathComponent:LCBackupDefaultFolderName() isDirectory:YES];
-    if (![NSFileManager.defaultManager fileExistsAtPath:result.path]) {
-        [NSFileManager.defaultManager createDirectoryAtURL:result
-                               withIntermediateDirectories:YES
-                                                attributes:nil
-                                                     error:NULL];
+    return [NSFileManager.defaultManager fileExistsAtPath:url.path] ? url : nil;
+}
+
+/* 备份目录行显示的路径：以 bookmark 解析出的目录为准，其次才是旧路径偏好。 */
+static NSString *LCBackupDirectoryDisplayPath(void) {
+    NSURL *folder = LCBackupOpenFolder();
+    if (folder.path.length) {
+        NSString *path = folder.path;
+        [LCOrbitBackupSource closeFolder:folder];
+        return path;
     }
-    if (![NSFileManager.defaultManager fileExistsAtPath:result.path]) {
-        [LCOrbitBackupSource closeFolder:bookmarkFolder];
-        return nil;
-    }
-    return result;
+    return LCBackupPreferenceString(kBackupDirKey);
 }
 
 static NSArray<NSURL *> *LCBackupZipSnapshots(NSURL *folder) {
@@ -242,12 +242,9 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
 @end
 
 /* 页面类之间的前向声明：子页面实现在本文件后半部分。 */
-@class LCOrbitBackupDirectoryVC, LCOrbitBackupCustomVC, LCOrbitBackupVerifyVC,
+@class LCOrbitBackupCustomVC, LCOrbitBackupVerifyVC,
         LCOrbitRestorePickVC, LCOrbitBackupWebDAVVC, LCOrbitSideloadBackupVC;
 
-@interface LCOrbitBackupDirectoryVC : UIViewController <LCOrbitThemedPage>
-- (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme;
-@end
 @interface LCOrbitBackupCustomVC : UIViewController <LCOrbitThemedPage>
 - (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme;
 @end
@@ -267,7 +264,7 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
 
 #pragma mark - 备份管理
 
-@interface LCOrbitBackupCenterVC ()
+@interface LCOrbitBackupCenterVC () <UIDocumentPickerDelegate>
 @property(nonatomic,strong) LCOrbitSettingsTheme *theme;
 @property(nonatomic,strong) UIScrollView *scroll;
 @property(nonatomic,strong) UIStackView *stack;
@@ -468,7 +465,32 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
 }
 
 - (void)openBackupDirectory {
-    LCBackupPush(self, [[LCOrbitBackupDirectoryVC alloc] initWithTheme:self.theme]);
+    if (self.presentedViewController) return;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+#pragma mark - 系统文件夹选择器
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+        didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
+    NSURL *folder = urls.firstObject;
+    if (!folder) return;
+    NSError *error = nil;
+    if (![LCOrbitBackupSource selectFolder:folder error:&error]) {
+        LCBackupAlert(self, @"备份目录", error.localizedDescription ?: @"无法使用这个目录");
+        return;
+    }
+    [self rebuild];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    (void)controller;
+    [self rebuild];
 }
 
 - (void)openBackupCustom {
@@ -489,9 +511,9 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
     if (!self.stack) return;
     LCBackupClearStack(self.stack);
 
-    NSString *directory = LCBackupPreferenceString(kBackupDirKey);
+    NSString *directory = LCBackupDirectoryDisplayPath();
 
-    /* 1. 备份目录：文件选择器 */
+    /* 1. 备份目录：系统文件夹选择器 */
     LCBackupAddGroup(self.stack, nil, @[
         LCBackupRow(@"备份目录", directory ?: @"未选择", YES, NO, self.theme, self, @selector(openBackupDirectory))
     ], self.theme);
@@ -549,127 +571,6 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
         [rows addObject:row];
     }
     LCBackupAddGroup(self.stack, @"备份 · 按时间", rows, self.theme);
-}
-
-@end
-
-#pragma mark - 备份目录选择页
-
-@interface LCOrbitBackupDirectoryVC ()
-@property(nonatomic,strong) LCOrbitSettingsTheme *theme;
-@property(nonatomic,strong) UIStackView *stack;
-@property(nonatomic,copy,nullable) NSString *pickedLocation;
-@property(nonatomic,copy,nullable) NSString *pickedPath;
-@end
-
-@implementation LCOrbitBackupDirectoryVC
-
-- (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme {
-    if ((self = [super initWithNibName:nil bundle:nil])) _theme = theme;
-    return self;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    self.view.backgroundColor = self.theme.background;
-    self.navigationItem.leftBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"取消" style:UIBarButtonItemStylePlain
-                                        target:self action:@selector(cancel)];
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"使用此文件夹" style:UIBarButtonItemStyleDone
-                                        target:self action:@selector(useFolder)];
-    UIStackView *stack = nil;
-    [LCOrbitSettingsViews attachScrollStack:&stack toView:self.view];
-    self.stack = stack;
-    [self rebuild];
-}
-
-- (void)updateSettingsTheme:(LCOrbitSettingsTheme *)theme {
-    self.theme = theme;
-    if (self.isViewLoaded) {
-        self.view.backgroundColor = theme.background;
-        [self rebuild];
-    }
-}
-
-- (void)cancel {
-    if (self.navigationController) [self.navigationController popViewControllerAnimated:YES];
-    else [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)useFolder {
-    if (!self.pickedPath.length) return;
-    [[LCOrbitStorage preferences] setObject:self.pickedPath forKey:kBackupDirKey];
-    [[LCOrbitStorage preferences] synchronize];
-    [self cancel];
-}
-
-- (void)tapLocation:(UIControl *)sender {
-    if (![sender.accessibilityIdentifier length]) return;
-    self.pickedLocation = sender.accessibilityIdentifier;
-    self.pickedPath = nil;
-    [self rebuild];
-}
-
-- (void)tapFolder:(UIControl *)sender {
-    self.pickedPath = sender.accessibilityIdentifier;
-    [self rebuild];
-}
-
-- (UIControl *)labelRowWithTitle:(NSString *)title value:(NSString *)value {
-    UIControl *row = [LCOrbitSettingsViews rowWithTitle:title value:value symbol:nil badgeColor:nil
-                                           destructive:NO showChevron:NO theme:self.theme
-                                                target:nil action:NULL];
-    row.userInteractionEnabled = YES;
-    row.accessibilityTraits = UIAccessibilityTraitStaticText;
-    return row;
-}
-
-- (void)rebuild {
-    if (!self.stack) return;
-    LCBackupClearStack(self.stack);
-
-    NSArray<NSString *> *locations = LCOrbitBackupLocationOptions() ?: @[@"本机", @"iCloud", @"外置"];
-    self.title = self.pickedLocation
-        ? (self.pickedPath.lastPathComponent.length ? self.pickedPath.lastPathComponent : self.pickedLocation)
-        : @"选择备份目录";
-    self.navigationItem.rightBarButtonItem.enabled = self.pickedPath.length > 0;
-
-    if (!self.pickedLocation) {
-        NSMutableArray<UIView *> *rows = [NSMutableArray array];
-        for (NSString *location in locations) {
-            UIControl *row = LCBackupRow(location, nil, YES, NO, self.theme, self, @selector(tapLocation:));
-            row.accessibilityIdentifier = location;
-            [rows addObject:row];
-        }
-        LCBackupAddGroup(self.stack, @"位置", rows, self.theme);
-        return;
-    }
-
-    /* 位置 → 文件夹：目录树固定一层，选中的路径就是备份与读取路径。 */
-    NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:LCBackupDefaultFolderName()];
-    if (![NSFileManager.defaultManager fileExistsAtPath:folder]) {
-        [NSFileManager.defaultManager createDirectoryAtPath:folder
-                               withIntermediateDirectories:YES
-                                                attributes:nil
-                                                     error:NULL];
-    }
-    NSMutableArray<UIView *> *folderRows = [NSMutableArray array];
-    if ([NSFileManager.defaultManager fileExistsAtPath:folder]) {
-        UIControl *row = LCBackupRow(folder.lastPathComponent,
-                                     [self.pickedPath isEqualToString:folder] ? @"✓" : nil,
-                                     YES, NO, self.theme, self, @selector(tapFolder:));
-        row.accessibilityIdentifier = folder;
-        [folderRows addObject:row];
-    } else {
-        [folderRows addObject:[self labelRowWithTitle:@"没有子文件夹" value:nil]];
-    }
-    LCBackupAddGroup(self.stack, self.pickedLocation, folderRows, self.theme);
-
-    LCBackupAddGroup(self.stack, nil, @[
-        [self labelRowWithTitle:@"当前路径" value:(self.pickedPath ?: @"未选择")]
-    ], self.theme);
 }
 
 @end

@@ -46,6 +46,7 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> * _Nullable LCOrbitParseClawdCatalogJS
 + (NSString *)defaultStorageDirectory;
 + (NSString *)activeStorageDirectory;
 + (NSArray<NSString *> *)searchRootDirectories;
++ (BOOL)hasInstalledPetInDirectory:(NSString *)directory;
 
 + (nullable LCOrbitInstalledPet *)inspectFolderAtPath:(NSString *)folderPath;
 + (NSArray<LCOrbitInstalledPet *> *)scanInstalledPetsInDirectories:(NSArray<NSString *> *)directories;

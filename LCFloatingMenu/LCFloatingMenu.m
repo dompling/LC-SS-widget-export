@@ -2103,6 +2103,7 @@ static void FMPopItems(NSArray<NSDictionary *> *items,NSArray<UIView *> *divider
 - (void)closeSettings;
 - (void)populateSettingsCategory:(NSString *)category stack:(UIStackView *)stack;
 - (void)compatibilityPage:(UIStackView *)stack;
+- (void)openAppDetail:(UIControl *)row;
 - (void)updateSettingsContent;
 - (void)appendResetStyleRow:(UIStackView *)stack;
 - (void)launchApp:(NSDictionary *)app;
@@ -5350,9 +5351,9 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     } else if([category isEqualToString:@"compatibility"]) {
         [self compatibilityPage:s];
     } else if([category isEqualToString:@"apps"]) {
+        // 应用管理 owns the app list only; per-app settings (收藏 / 自动画中画 /
+        // 兼容性 / 更新 / 独立设置) live on the App detail page.
         [self managePage:s];
-        [self compatibilityPage:s];
-        [self perAppPage:s];
     } else {
         UIControl *runLogs=[LCOrbitSettingsViews rowWithTitle:@"微珠运行日志"
                                                         value:nil
@@ -6202,9 +6203,9 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     }
 }
 - (void)managePage:(UIStackView*)stack {
-    BOOL hostUI=FMHostUI();
     NSArray<NSDictionary*> *apps=[self visibleApps];
     NSArray<NSString *> *pins=[self favorites];
+    LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
     self.manageRows=[NSMutableArray arrayWithCapacity:apps.count];
     UIStackView *group=[UIStackView new];
     group.axis=UILayoutConstraintAxisVertical;
@@ -6215,114 +6216,104 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     group.layer.cornerRadius=12;
     // Don't clip a lifted row during the full-row drag gesture.
     group.clipsToBounds=NO;
-    [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"应用列表"
+    [stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"应用"
                                                               card:group
-                                                             theme:FMCurrentSettingsTheme()]];
+                                                             theme:theme]];
     for(NSUInteger i=0;i<apps.count;i++) {
         NSDictionary *app=apps[i];
-        BOOL showsAutoPiP=hostUI && ![app[@"builtin"] boolValue];
-        UIView *row=[UIView new];
+        // One plain row per app: icon, name, and at most two small right-hand
+        // captions. Everything that used to live inline (favorite toggle,
+        // auto-PiP switch, compatibility segments) is on the App detail page.
+        UIControl *row=[UIControl new];
         row.backgroundColor=UIColor.clearColor;
-        [row.heightAnchor constraintEqualToConstant:68].active=YES;
-        [group addArrangedSubview:row];
-        // Selected circular control = favorite. The four-favorite limit and
-        // scoped private/shared identity are handled by the existing pinApp:.
-        BOOL favored=[pins containsObject:FMAppKey(app)] || [pins containsObject:app[@"path"]];
-        UIButton *selection=[UIButton buttonWithType:UIButtonTypeCustom];
-        selection.translatesAutoresizingMaskIntoConstraints=NO;
-        UIImageSymbolConfiguration *symConfig=[UIImageSymbolConfiguration
-            configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
-        UIColor *iosBlue=[UIColor systemBlueColor];
-        UIColor *iosGray;
-        if(@available(iOS 13.0, *)) {
-            iosGray=[UIColor systemGrayColor];
-        } else {
-            iosGray=[UIColor colorWithRed:142/255.0 green:142/255.0 blue:147/255.0 alpha:1.0];
-        }
-        if(favored) {
-            selection.tintColor=iosBlue;
-            UIImage *img=nil;
-            if(@available(iOS 15.0, *)) {
-                UIImageSymbolConfiguration *palette=[UIImageSymbolConfiguration
-                    configurationWithPaletteColors:@[UIColor.whiteColor, iosBlue]];
-                img=[UIImage systemImageNamed:@"checkmark.circle.fill"
-                             withConfiguration:[symConfig configurationByApplyingConfiguration:palette]];
-            } else {
-                img=[[UIImage systemImageNamed:@"checkmark.circle.fill"
-                             withConfiguration:symConfig] imageWithTintColor:iosBlue renderingMode:UIImageRenderingModeAlwaysOriginal];
-            }
-            [selection setImage:[img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal]
-                       forState:UIControlStateNormal];
-        } else {
-            selection.tintColor=iosGray;
-            UIImage *img=[[UIImage systemImageNamed:@"circle"
-                         withConfiguration:symConfig] imageWithTintColor:iosGray renderingMode:UIImageRenderingModeAlwaysOriginal];
-            [selection setImage:img forState:UIControlStateNormal];
-        }
-        selection.accessibilityLabel=[NSString stringWithFormat:@"%@，%@",
-            app[@"title"]?:@"App",favored?@"已收藏，点击取消":@"未收藏，点击收藏"];
-        selection.accessibilityTraits=UIAccessibilityTraitButton|
-            (favored?UIAccessibilityTraitSelected:0);
-        objc_setAssociatedObject(selection,@selector(pinApp:),app,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [selection addTarget:self action:@selector(pinApp:) forControlEvents:UIControlEventTouchUpInside];
-        [row addSubview:selection];
-        UIView *icon=[self iconViewForApp:app size:42];
+        [row.heightAnchor constraintEqualToConstant:56].active=YES;
+        UIView *iconView=[self iconViewForApp:app size:42];
+        // The reusable icon is a button wired to switchFromRow: (and carries a
+        // long-press hide recognizer); in this list the whole row opens the
+        // detail page instead, so the icon keeps only its artwork.
+        iconView.userInteractionEnabled=NO;
+        UIView *icon=iconView;
+        if([icon isKindOfClass:UIControl.class])
+            [(UIControl *)icon removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
+        for(UIGestureRecognizer *recognizer in icon.gestureRecognizers)
+            [icon removeGestureRecognizer:recognizer];
         icon.translatesAutoresizingMaskIntoConstraints=NO;
-        icon.userInteractionEnabled=NO;
         [row addSubview:icon];
-        UILabel *name=[self label:app[@"title"] size:15 weight:UIFontWeightMedium];
+        UILabel *name=[self label:FMAppRowTitle(app) size:15 weight:UIFontWeightMedium];
         name.translatesAutoresizingMaskIntoConstraints=NO;
         name.numberOfLines=1;
         name.lineBreakMode=NSLineBreakByTruncatingTail;
         [row addSubview:name];
+        UIImageSymbolConfiguration *chevCfg=[UIImageSymbolConfiguration
+            configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
+        UIImageView *chevron=[[UIImageView alloc]
+            initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:chevCfg]];
+        chevron.translatesAutoresizingMaskIntoConstraints=NO;
+        chevron.userInteractionEnabled=NO;
+        chevron.contentMode=UIViewContentModeScaleAspectFit;
+        chevron.tintColor=[theme.secondary colorWithAlphaComponent:.7];
+        [row addSubview:chevron];
+        // Right-hand captions, rightmost first: 自动画中画 then 收藏 (accent).
+        UIView *trailing=chevron;
+        CGFloat gap=8;
+        BOOL autoPiP=[LCOrbitMultitask automaticPiPEnabledForGuest:app];
+        if(autoPiP) {
+            UILabel *pipLabel=[self label:@"自动画中画" size:13 weight:UIFontWeightRegular];
+            pipLabel.translatesAutoresizingMaskIntoConstraints=NO;
+            pipLabel.numberOfLines=1;
+            pipLabel.textColor=theme.secondary;
+            [pipLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                       forAxis:UILayoutConstraintAxisHorizontal];
+            [row addSubview:pipLabel];
+            [NSLayoutConstraint activateConstraints:@[
+                [pipLabel.trailingAnchor constraintEqualToAnchor:chevron.leadingAnchor constant:-gap],
+                [pipLabel.centerYAnchor constraintEqualToAnchor:row.centerYAnchor]
+            ]];
+            trailing=pipLabel;
+        }
+        BOOL favored=[pins containsObject:FMAppKey(app)] || [pins containsObject:app[@"path"]];
+        if(favored) {
+            UILabel *favLabel=[self label:@"收藏" size:13 weight:UIFontWeightRegular];
+            favLabel.translatesAutoresizingMaskIntoConstraints=NO;
+            favLabel.numberOfLines=1;
+            favLabel.textColor=theme.accent;
+            [favLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                       forAxis:UILayoutConstraintAxisHorizontal];
+            [row addSubview:favLabel];
+            [NSLayoutConstraint activateConstraints:@[
+                [favLabel.trailingAnchor constraintEqualToAnchor:trailing.leadingAnchor constant:-gap],
+                [favLabel.centerYAnchor constraintEqualToAnchor:row.centerYAnchor]
+            ]];
+            trailing=favLabel;
+        }
         [NSLayoutConstraint activateConstraints:@[
-            [selection.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:9],
-            [selection.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [selection.widthAnchor constraintEqualToConstant:42],
-            [selection.heightAnchor constraintEqualToConstant:54],
-            [icon.leadingAnchor constraintEqualToAnchor:selection.trailingAnchor constant:5],
+            [icon.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
             [icon.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
             [icon.widthAnchor constraintEqualToConstant:42],
             [icon.heightAnchor constraintEqualToConstant:42],
             [name.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:11],
             [name.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [name.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-16]
+            [name.trailingAnchor constraintLessThanOrEqualToAnchor:trailing.leadingAnchor constant:-gap],
+            [chevron.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16],
+            [chevron.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [chevron.widthAnchor constraintEqualToConstant:9],
+            [chevron.heightAnchor constraintEqualToConstant:14]
         ]];
-        if(showsAutoPiP) {
-            UISwitch *control=[UISwitch new];
-            control.translatesAutoresizingMaskIntoConstraints=NO;
-            control.onTintColor=FMSwitchGreen();
-            control.on=[LCOrbitMultitask automaticPiPEnabledForGuest:app];
-            NSString *title=app[@"title"]?:app[@"path"]?:@"App";
-            control.accessibilityLabel=[title stringByAppendingString:@"，离开 LC 自动画中画"];
-            [control setContentCompressionResistancePriority:UILayoutPriorityRequired
-                                                    forAxis:UILayoutConstraintAxisHorizontal];
-            objc_setAssociatedObject(control,@selector(automaticPiPChanged:),app,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [control addTarget:self action:@selector(automaticPiPChanged:)
-                forControlEvents:UIControlEventValueChanged];
-            [row addSubview:control];
-            [NSLayoutConstraint activateConstraints:@[
-                [control.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-15],
-                [control.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-                [name.trailingAnchor constraintLessThanOrEqualToAnchor:control.leadingAnchor constant:-10]
-            ]];
-        }
+        NSString *title=app[@"title"]?:app[@"path"]?:@"App";
+        row.accessibilityLabel=title;
+        row.accessibilityTraits=UIAccessibilityTraitButton;
+        row.accessibilityIdentifier=[@"fm.manage.row." stringByAppendingString:FMAppKey(app)];
+        objc_setAssociatedObject(row,@selector(openAppDetail:),app,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [row addTarget:self action:@selector(openAppDetail:) forControlEvents:UIControlEventTouchUpInside];
+        // Long-press still reorders the list (the prototype shows no drag
+        // handle, but the ordering is a real feature), and it has to win the
+        // touch before the row's tap-to-open.
         UILongPressGestureRecognizer *drag=[[UILongPressGestureRecognizer alloc]
             initWithTarget:self action:@selector(sortDrag:)];
         drag.minimumPressDuration=.35;
         drag.cancelsTouchesInView=YES;
         [row addGestureRecognizer:drag];
-        // Tapping the row body opens the App detail; the favorite circle and
-        // the auto-PiP switch keep their own controls, and the drag recognizer
-        // must win first or a long press would also count as a tap.
-        UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc]
-            initWithTarget:self action:@selector(manageRowTapped:)];
-        tap.cancelsTouchesInView=NO;
-        [tap requireGestureRecognizerToFail:drag];
-        [row addGestureRecognizer:tap];
         objc_setAssociatedObject(row,@selector(sortDrag:),app,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        row.accessibilityIdentifier=[@"fm.manage.row." stringByAppendingString:FMAppKey(app)];
         if(i+1<apps.count) {
             UIView *divider=[UIView new];
             divider.translatesAutoresizingMaskIntoConstraints=NO;
@@ -6345,7 +6336,6 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     }
     NSArray<NSString *> *missing=[self unavailableFavorites];
     if(missing.count) {
-        LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
         NSMutableArray<UIView *> *missingRows=[NSMutableArray arrayWithCapacity:missing.count];
         for(NSString *key in missing) {
             UIControl *row=[LCOrbitSettingsViews rowWithTitle:key
@@ -6363,17 +6353,9 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     }
 }
 
-- (void)manageRowTapped:(UITapGestureRecognizer *)gesture {
-    if(gesture.state!=UIGestureRecognizerStateEnded) return;
-    UIView *row=gesture.view;
-    NSDictionary *app=row?objc_getAssociatedObject(row,@selector(sortDrag:)):nil;
+- (void)openAppDetail:(UIControl *)row {
+    NSDictionary *app=objc_getAssociatedObject(row,@selector(openAppDetail:));
     if(!app) return;
-    // The favorite circle and the auto-PiP switch own their touches; only the
-    // row body opens the App detail.
-    UIView *hit=[gesture.view hitTest:[gesture locationInView:row] withEvent:nil];
-    for(UIView *view=hit;view && view!=row;view=view.superview) {
-        if([view isKindOfClass:UIControl.class] || [view isKindOfClass:UISwitch.class]) return;
-    }
     LCOrbitAppDetailVC *detail=[[LCOrbitAppDetailVC alloc] initWithApp:app
                                                                   theme:FMCurrentSettingsTheme()];
     __weak typeof(self) weakSelf=self;
@@ -7724,7 +7706,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     if(!petMode) {
         formTargetRow=[self navigationRow:@"微珠形态"
                                  subtitle:nil
-                                   symbol:@"sidebar.left"
+                                   symbol:@"capsule.portrait.fill"
                                badgeColor:[UIColor colorWithRed:94/255.0 green:92/255.0 blue:230/255.0 alpha:1]
                                    action:@selector(openDockFromRoot)];
     } else {
