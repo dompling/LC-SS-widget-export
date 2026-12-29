@@ -6374,6 +6374,8 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         UIControl *row=[UIControl new];
         row.backgroundColor=UIColor.clearColor;
         [row.heightAnchor constraintEqualToConstant:56].active=YES;
+        // 重写这一页时漏掉过这一行：行没进栈，应用列表整页是空的，点不进详情页。
+        [group addArrangedSubview:row];
         UIView *iconView=[self iconViewForApp:app size:42];
         // The reusable icon is a button wired to switchFromRow: (and carries a
         // long-press hide recognizer); in this list the whole row opens the
