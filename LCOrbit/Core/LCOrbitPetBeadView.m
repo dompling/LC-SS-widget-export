@@ -19,7 +19,8 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     CADisplayLink *_displayLink;
     LCOrbitPetAlertTint _appliedTint;
     id _changeObserver;
-    BOOL _dockedHidden;
+    LCOrbitPetPosition _position;
+    CGFloat _targetAlpha;
 }
 
 + (CGFloat)preferredCapSideForCurrentPetSize {
@@ -30,6 +31,7 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
 - (instancetype)initWithFrame:(CGRect)frame placement:(LCOrbitPetPlacement)placement {
     if ((self = [super initWithFrame:frame])) {
         _placement = placement;
+        _targetAlpha = 1;
         _onLeft = YES;
         _currentFrameIndex = NSNotFound;
         self.userInteractionEnabled = NO;
@@ -128,9 +130,16 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     [self _stepAtTime:CACurrentMediaTime()];
 }
 
+- (void)wakePet {
+    CFTimeInterval now = CACurrentMediaTime();
+    [_machine resetTimersAtMs:now * 1000.0];
+    [self _stepAtTime:now];
+}
+
 - (void)reloadFromRuntime {
     LCOrbitInstalledPet *pet = [LCOrbitPetRuntime sharedRuntime].activePet;
     double nowMs = CACurrentMediaTime() * 1000.0;
+    BOOL samePet = pet && [_machine.pet.selectionKey isEqual:pet.selectionKey];
     if (!_machine) {
         _machine = [[LCOrbitPetStateMachine alloc] initWithPet:pet nowMs:nowMs];
     } else {
@@ -143,7 +152,8 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     _machine.dockedAlphaPct = LCOrbitClampPetDockedAlpha(ReadStoredPetInt(@"LCFloatingMenu.petDockedAlpha", 20));
     _machine.hideDelaySec = LCOrbitClampPetHideDelay(ReadStoredPetInt(@"LCFloatingMenu.petHideDelay", 10));
     _machine.peekIntervalSec = LCOrbitClampPetPeekInterval(ReadStoredPetInt(@"LCFloatingMenu.petPeekInterval", 5));
-    [_machine resetTimersAtMs:nowMs];
+    if (!samePet || _position == LCOrbitPetPositionVisible || !_machine.hideDelaySec)
+        [_machine resetTimersAtMs:nowMs];
 
     _currentClip = nil;
     _currentAssetToken = nil;
@@ -211,14 +221,15 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     LCOrbitPetStateSnapshot *snap = [_machine evaluateAtMs:nowMs];
 
     _spriteView.transform = snap.mirrored ? CGAffineTransformMakeScale(-1, 1) : CGAffineTransformIdentity;
-    // 宠物形态下没有胶囊外壳替我们做 alpha，所以「靠边后透明度」直接作用在宠物画面上。
-    // 抽屉里的宠物（DrawerCap）同样用 snapped layerAlpha。
-    _spriteView.alpha = snap.layerAlpha;
-    // 靠边隐藏＝整只宠物滑出屏幕只露 40%；探头＝滑回来（对应 LCUC 的 dockFloat / peekFloat）。
-    // 由外层移动宿主中心实现，触摸热区跟着走。
-    if (_placement == LCOrbitPetPlacementBead && _dockedHidden != snap.dockedHidden) {
-        _dockedHidden = snap.dockedHidden;
-        if (self.onDockStateChanged) self.onDockStateChanged(_dockedHidden);
+    if (self.onDockStateChanged) {
+        if (_position != snap.position || _targetAlpha != snap.layerAlpha) {
+            BOOL cancelled = _position == LCOrbitPetPositionPeeking && !_machine.peekIntervalSec;
+            _position = snap.position;
+            _targetAlpha = snap.layerAlpha;
+            self.onDockStateChanged(snap.position, snap.layerAlpha, cancelled);
+        }
+    } else {
+        _spriteView.alpha = snap.layerAlpha;
     }
     [self _applyAlertTint:snap.alertTint];
 
@@ -232,9 +243,8 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     }
     if (!_currentClip) return;
 
-    BOOL finishedOneShot = NO;
     double elapsedMs = MAX(0.0, (nowSec - _clipStartSec) * 1000.0);
-    NSUInteger frameIdx = [_currentClip frameIndexAtElapsedMs:elapsedMs loop:snap.loopClip didFinishOneShot:&finishedOneShot];
+    NSUInteger frameIdx = [_currentClip frameIndexAtElapsedMs:elapsedMs loop:snap.loopClip didFinishOneShot:NULL];
     if (frameIdx != _currentFrameIndex) {
         CGImageRef cg = [_currentClip copyFrameAtIndex:frameIdx];
         if (cg) {
@@ -242,9 +252,6 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
             CGImageRelease(cg);
             _currentFrameIndex = frameIdx;
         }
-    }
-    if (finishedOneShot) {
-        [_machine notifyCurrentClipFinishedOneShotAtMs:nowMs];
     }
 }
 

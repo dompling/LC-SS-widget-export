@@ -2383,6 +2383,44 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
 }
 - (CGFloat)orbWidth { return FMHandleFrameSize(FMOrbHandleMetrics(FMOrbHandleIsCapsule())).width; }
 - (CGFloat)orbHeight { return FMHandleFrameSize(FMOrbHandleMetrics(FMOrbHandleIsCapsule())).height; }
+static CGFloat FMPetCenterY(UIView *host, CGFloat size, CGFloat requested) {
+    CGFloat top=host.safeAreaInsets.top+size*.5+6;
+    CGFloat bottom=host.bounds.size.height-host.safeAreaInsets.bottom-size*.5-6;
+    return Clamp(requested,top,MAX(top,bottom));
+}
+
+static void FMConnectPetMotion(LCOrbitPetBeadView *pet,UIView *body) {
+    __weak UIView *weakBody=body;
+    __weak LCOrbitPetBeadView *weakPet=pet;
+    pet.onDockStateChanged=^(LCOrbitPetPosition position,CGFloat alpha,BOOL cancelledPeek) {
+        UIView *orb=weakBody;
+        LCOrbitPetBeadView *sprite=weakPet;
+        UIView *host=orb.superview;
+        if(!host || sprite.superview!=orb) return;
+        if(sprite.dragging) {
+            sprite.alpha=1;
+            return;
+        }
+        CGFloat size=orb.bounds.size.width;
+        CGFloat targetX=LCOrbitPetCenterX(position,sprite.onLeft,host.bounds.size.width,size);
+        CGFloat targetY=FMPetCenterY(host,size,orb.center.y);
+        orb.transform=CGAffineTransformIdentity;
+        void (^move)(void)=^{
+            orb.center=CGPointMake(targetX,targetY);
+            sprite.alpha=alpha;
+        };
+        UIViewAnimationOptions options=UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction;
+        if(position==LCOrbitPetPositionDocked) {
+            [UIView animateWithDuration:cancelledPeek?.35:.45 delay:0
+                options:options|UIViewAnimationOptionCurveEaseInOut animations:move completion:nil];
+        } else {
+            [UIView animateWithDuration:position==LCOrbitPetPositionPeeking?.45:.35 delay:0
+                usingSpringWithDamping:.8 initialSpringVelocity:.6
+                options:options|UIViewAnimationOptionCurveEaseOut animations:move completion:nil];
+        }
+    };
+}
+
 - (CGRect)orbFrame {
     CGRect b=self.window.bounds;
     // 宠物形态：悬浮对象就是宠物本身，尺寸取「宠物大小」设置（24–120），
@@ -2390,6 +2428,10 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
     BOOL petForm=LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead;
     CGFloat w=petForm?(CGFloat)LCOrbitClampPetSize((NSInteger)lround(FloatPref(@"petSize",85))):self.orbWidth;
     CGFloat h=petForm?w:self.orbHeight;
+    if(petForm) {
+        CGFloat centerX=LCOrbitPetCenterX(LCOrbitPetPositionVisible,self.left,b.size.width,w);
+        return CGRectMake(centerX-w*.5,FMPetCenterY(self.window,h,b.size.height*self.orbY)-h*.5,w,h);
+    }
     CGFloat x=self.left?0:b.size.width-w;
     CGFloat top=MAX(25,self.window.safeAreaInsets.top+6);
     CGFloat bottom=MAX(24,self.window.safeAreaInsets.bottom+8);
@@ -2745,12 +2787,9 @@ static NSInteger FMUpdateIntervalHours(void) {
         LCOrbitPetBeadView *pet=[[LCOrbitPetBeadView alloc] initWithFrame:button.bounds
                                                                 placement:LCOrbitPetPlacementBead];
         pet.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-        pet.onLeft=self.left;
+        pet.onLeft=button.center.x<CGRectGetMidX(self.overlayView.bounds);
         pet.selfUpdateAvailable=self.orbUpdateAvailable;
-        __weak typeof(self) weakSelf=self;
-        pet.onDockStateChanged=^(BOOL dockedHidden) {
-            [weakSelf movePetOrbToDock:dockedHidden];
-        };
+        FMConnectPetMotion(pet,button);
         [button addSubview:pet];
         self.beadPet=pet;
         self.beadPet.hidden=self.isOpen;
@@ -2794,7 +2833,8 @@ static NSInteger FMUpdateIntervalHours(void) {
     button.accessibilityLabel=petForm?@"LC 桌面宠物":@"LC 悬浮菜单";
     button.accessibilityHint=@"轻触展开，拖动移动，长按进入菜单设置";
     button.accessibilityTraits=UIAccessibilityTraitButton;
-    [button addTarget:self action:@selector(wakeOrb) forControlEvents:UIControlEventTouchDown];
+    if(petForm) [button addTarget:self.beadPet action:@selector(wakePet) forControlEvents:UIControlEventTouchDown];
+    else [button addTarget:self action:@selector(wakeOrb) forControlEvents:UIControlEventTouchDown];
     if(!petForm && BoolPref([@"override." stringByAppendingString:GuestID()],NO) &&
        BoolPref([@"doubleTap." stringByAppendingString:GuestID()],NO)) {
         UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggle)];
@@ -2812,25 +2852,6 @@ static NSInteger FMUpdateIntervalHours(void) {
     self.orb=button;
     [self applyOrbUpdateIndicator];
 }
-/// 靠边隐藏＝整只宠物滑出屏幕只露约 40%，探头/恢复＝滑回整只。
-/// 照 LCUpdateChecker 的 dockFloat / undockFloat：x 移到 sz*0.1 / width-sz*0.1。
-- (void)movePetOrbToDock:(BOOL)dockedHidden {
-    UIButton *orb=self.orb;
-    UIWindow *w=self.window;
-    if(!orb || !w) return;
-    CGFloat sz=orb.bounds.size.width;
-    // 靠边：滑出屏幕只剩约 40%（保留 6pt 边距）；恢复：回到贴边的 orbFrame 中心。
-    CGFloat targetX;
-    if(dockedHidden) {
-        targetX=self.left?-sz*0.1:w.bounds.size.width+sz*0.1;
-    } else {
-        targetX=CGRectGetMidX([self orbFrame]);
-    }
-    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.6
-        options:UIViewAnimationOptionCurveEaseOut|UIViewAnimationOptionBeginFromCurrentState
-        animations:^{ orb.center=CGPointMake(targetX,orb.center.y); } completion:nil];
-}
-
 - (void)hold:(UILongPressGestureRecognizer *)gesture {
     if(gesture.state!=UIGestureRecognizerStateBegan) return;
     FMHaptic(UIImpactFeedbackStyleMedium,.55);
@@ -2996,16 +3017,18 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
 /// 位置写回 onLeft/orbY。
 - (void)panPet:(UIPanGestureRecognizer *)g {
     UIButton *v=self.orb;
-    UIWindow *w=self.window;
+    UIView *w=self.overlayView;
     if(!v || !w) return;
-    self.beadPet.dragging=g.state==UIGestureRecognizerStateBegan || g.state==UIGestureRecognizerStateChanged;
-    CGPoint p=[g locationInView:self.overlayView];
     if(g.state==UIGestureRecognizerStateBegan) {
         [self cancelOrbFade];
         self.orbFaded=NO;
-        _panStartPoint=p;
+        _isPanning=YES;
+        _panStartPoint=v.layer.presentationLayer ? v.layer.presentationLayer.position : v.center;
         _panOrb=v;
         [v.layer removeAllAnimations];
+        v.center=_panStartPoint;
+        self.beadPet.dragging=YES;
+        [self.beadPet.layer removeAnimationForKey:@"opacity"];
         [UIView animateWithDuration:0.18 animations:^{
             v.alpha=1;
             v.transform=CGAffineTransformMakeScale(1.14,1.14);
@@ -3021,17 +3044,17 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     } else if(g.state==UIGestureRecognizerStateEnded ||
               g.state==UIGestureRecognizerStateCancelled ||
               g.state==UIGestureRecognizerStateFailed) {
-        self.beadPet.dragging=NO;
+        _isPanning=NO;
         CGPoint vel=[g velocityInView:w];
         // 按甩动方向预测落边（LCUC 的 projected = center.x + vel.x*0.18）
         CGFloat projected=v.center.x+vel.x*0.18;
         self.left=projected<w.bounds.size.width/2;
         ((FMHitButton *)v).docksLeft=self.left;
+        self.beadPet.onLeft=self.left;
+        self.beadPet.dragging=NO;
         CGFloat sz=v.bounds.size.width;
-        CGFloat targetX=self.left?sz/2+6:w.bounds.size.width-sz/2-6;
-        CGFloat top=MAX(25,w.safeAreaInsets.top+6);
-        CGFloat bottom=MAX(24,w.safeAreaInsets.bottom+8);
-        CGFloat targetY=Clamp(v.center.y,top,MAX(top,w.bounds.size.height-bottom-sz));
+        CGFloat targetX=LCOrbitPetCenterX(LCOrbitPetPositionVisible,self.left,w.bounds.size.width,sz);
+        CGFloat targetY=FMPetCenterY(w,sz,v.center.y);
         CGFloat dist=MAX(fabs(targetX-v.center.x),1);
         CGFloat springVel=MIN(MAX(fabs(vel.x)/dist,0),2);
         CGPoint target=CGPointMake(targetX,targetY);
@@ -5244,6 +5267,7 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
         pet.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         pet.onLeft=left;
         pet.selfUpdateAvailable=self.orbUpdateAvailable;
+        FMConnectPetMotion(pet,body);
         [body addSubview:pet];
         return body;
     }
@@ -5284,7 +5308,10 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     CGFloat position=Clamp(FloatPref(@"orbY",self.orbY>0?self.orbY:.5),.1,.9);
     CGFloat y=Clamp(host.bounds.size.height*position-h*.5,0,MAX(0,host.bounds.size.height-h));
     BOOL left=BoolPref(@"onLeft",self.left);
-    [host addSubview:[self orbPreviewWithFrame:CGRectMake(left?0:host.bounds.size.width-w,y,w,h) left:left]];
+    CGFloat originX=petForm?LCOrbitPetCenterX(LCOrbitPetPositionVisible,left,host.bounds.size.width,w)-w*.5:
+        (left?0:host.bounds.size.width-w);
+    if(petForm) y=FMPetCenterY(host,h,host.bounds.size.height*position)-h*.5;
+    [host addSubview:[self orbPreviewWithFrame:CGRectMake(originX,y,w,h) left:left]];
 }
 - (void)updateSettingsContent {
     [self refreshOrbPreview];
@@ -6507,6 +6534,13 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     if(!app) return;
     LCOrbitAppDetailVC *detail=[[LCOrbitAppDetailVC alloc] initWithApp:app
                                                                   theme:FMCurrentSettingsTheme()];
+    UIView *icon=[[UIView alloc] initWithFrame:CGRectMake(0,0,42,42)];
+    FMDrawAppIcon(icon,app,42,[LCOrbitGuestService isCurrentGuest:app]);
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.widthAnchor constraintEqualToConstant:42],
+        [icon.heightAnchor constraintEqualToConstant:42]
+    ]];
+    detail.appIconView=icon;
     __weak typeof(self) weakSelf=self;
     detail.onAppChanged=^{
         [weakSelf updateSettingsContent];

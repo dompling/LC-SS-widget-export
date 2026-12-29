@@ -6,6 +6,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSNotificationName const LCOrbitPetSelectionDidChangeNotification;
 
+typedef NS_ENUM(NSInteger, LCOrbitPetPosition) {
+    LCOrbitPetPositionVisible,
+    LCOrbitPetPositionDocked,
+    LCOrbitPetPositionPeeking
+};
+
+FOUNDATION_EXPORT CGFloat LCOrbitPetCenterX(LCOrbitPetPosition position, BOOL left, CGFloat width, CGFloat size);
+
 typedef NS_ENUM(NSInteger, LCOrbitPetLogicalState) {
     LCOrbitPetLogicalStateIdle = 0,
     LCOrbitPetLogicalStateDragging,
@@ -38,7 +46,8 @@ typedef NS_ENUM(NSInteger, LCOrbitPetAlertTint) {
 @property(nonatomic,assign) LCOrbitPetAlertTint alertTint;
 @property(nonatomic,copy) NSString *assetToken;
 @property(nonatomic,assign) BOOL loopClip;
-@property(nonatomic,assign) BOOL dockedHidden;
+@property(nonatomic,assign) LCOrbitPetPosition position;
+@property(nonatomic,readonly) BOOL dockedHidden;
 @property(nonatomic,assign) CGFloat layerAlpha;
 @property(nonatomic,assign) CGFloat petSizePt;
 @property(nonatomic,assign) BOOL mirrored;
@@ -57,7 +66,6 @@ typedef NS_ENUM(NSInteger, LCOrbitPetAlertTint) {
 - (instancetype)initWithPet:(nullable LCOrbitInstalledPet *)pet nowMs:(double)nowMs;
 - (void)resetTimersAtMs:(double)nowMs;
 - (void)setDragging:(BOOL)dragging nowMs:(double)nowMs;
-- (void)notifyCurrentClipFinishedOneShotAtMs:(double)nowMs;
 - (LCOrbitPetStateSnapshot *)evaluateAtMs:(double)nowMs;
 @end
 

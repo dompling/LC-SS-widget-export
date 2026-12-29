@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 应用管理 → App 详情：信息、收藏 / 画中画 / 兼容性、更新分组、独立设置。
 @interface LCOrbitAppDetailVC : UIViewController <LCOrbitThemedPage>
+@property(nonatomic,strong,nullable) UIView *appIconView;
 
 /// guest：LCOrbitGuestService 列出的应用字典（title / bundle / folder / identity …）。
 - (instancetype)initWithApp:(NSDictionary *)guest

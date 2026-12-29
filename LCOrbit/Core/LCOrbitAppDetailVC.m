@@ -568,14 +568,26 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
 
     UIControl *info = [LCOrbitSettingsViews rowWithTitle:title
                                                   value:self.version
-                                                 symbol:@"apps.iphone"
-                                             badgeColor:self.theme.accent
+                                                 symbol:nil
+                                             badgeColor:nil
                                             destructive:NO
                                             showChevron:NO
                                                   theme:self.theme
                                                  target:nil
                                                  action:NULL];
     info.tag = kAppDetailFavoriteTag + 100;
+    UIView *header = info;
+    if (self.appIconView) {
+        UIView *icon = self.appIconView;
+        icon.userInteractionEnabled = NO;
+        [icon removeFromSuperview];
+        UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:@[icon, info]];
+        line.alignment = UIStackViewAlignmentCenter;
+        line.layoutMarginsRelativeArrangement = YES;
+        line.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 14, 0, 0);
+        info.backgroundColor = UIColor.clearColor;
+        header = line;
+    }
     UIControl *bundleRow = [LCOrbitSettingsViews rowWithTitle:@"Bundle ID"
                                                        value:self.bundleID
                                                       symbol:nil badgeColor:nil
@@ -586,7 +598,7 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
                                                     symbol:nil badgeColor:nil
                                                destructive:NO showChevron:NO theme:self.theme
                                                     target:nil action:NULL];
-    UIView *infoCard = [LCOrbitSettingsViews groupedCardWithRows:@[info, bundleRow, sizeRow]
+    UIView *infoCard = [LCOrbitSettingsViews groupedCardWithRows:@[header, bundleRow, sizeRow]
                                                           indent:70
                                                            theme:self.theme];
     if (infoCard) [self.stack addArrangedSubview:infoCard];
@@ -682,13 +694,14 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
             [updateRows addObject:ignoreVerRow];
         }
     }
+    BOOL needsRepo = !repo.length && [[LCOrbitUpdateBinding channelForBundleID:self.bundleID] isEqual:@"github"];
     UIControl *checkRow = [LCOrbitSettingsViews rowWithTitle:@"立即检测更新"
-                                                      value:(repo.length ? @"检测" : @"需先绑定仓库")
+                                                      value:(needsRepo ? @"需先绑定仓库" : @"检测")
                                                      symbol:nil badgeColor:nil
                                                 destructive:NO showChevron:YES theme:self.theme
                                                      target:self action:@selector(checkUpdate)];
     checkRow.tag = kAppDetailCheckNowTag;
-    if (!repo.length) checkRow.enabled = NO;
+    checkRow.enabled = !needsRepo;
     [updateRows addObject:checkRow];
     UIView *updateCard = [LCOrbitSettingsViews groupedCardWithRows:updateRows
                                                             indent:16

@@ -8,6 +8,8 @@
 #import "LCOrbit/Core/LCOrbitUpdateEngine.h"
 #import "LCOrbit/Core/LCOrbitUpdateInstall.h"
 #import "LCOrbit/Core/LCOrbitBackupZip.h"
+#import "LCOrbit/Core/LCOrbitPetBeadView.h"
+#import "LCOrbit/Core/LCOrbitAppDetailVC.h"
 #import "LCOrbit/Core/LCOrbitGuestService.h"
 #import "LCOrbit/Core/LCOrbitMultitask.h"
 #import "LCOrbit/Core/LCOrbitTaskSwitcher.h"
@@ -45,6 +47,8 @@
 - (void)loadAppsScroll;
 - (void)persistAppsScroll;
 - (void)draw;
+- (void)drawOrb;
+- (void)managePage:(UIStackView *)stack;
 - (void)toggle;
 - (void)completeDrawerMorphNow;
 - (void)buildPanel;
@@ -2015,6 +2019,106 @@ static void RunTests(void) {
         NSLog(@"DRAWER_TESTS_DONE failures=%lu",(unsigned long)failures);
     });
 }
+@interface LCOrbitPetBeadView (FixtureClock)
+- (void)_stepAtTime:(CFTimeInterval)time;
+@end
+
+static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
+    FMManager *manager = [FMManager new];
+    manager.window = view.window;
+    manager.overlayView = [[UIView alloc] initWithFrame:view.bounds];
+    [view addSubview:manager.overlayView];
+    manager.orbY = .5;
+    manager.left = YES;
+    manager.apps = @[@{@"title":@"Example", @"bundle":@"test.orbit", @"path":@"Example.app",
+        @"folder":folder, @"identity":@"private/Example.app", @"launchable":@YES}];
+    manager.settingsNavigation = [[UINavigationController alloc] initWithRootViewController:[UIViewController new]];
+    UIImage *art = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(96,96)]
+        imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [UIColor.systemOrangeColor setFill];
+            [context fillRect:CGRectMake(0,0,96,96)];
+        }];
+    NSData *png = UIImagePNGRepresentation(art);
+    [png writeToFile:[folder stringByAppendingPathComponent:@"LCAppIconLight.png"] atomically:YES];
+    UIStackView *stack = [UIStackView new];
+    [manager managePage:stack];
+    UIControl *row = nil;
+    for (UIView *item in Views(stack)) {
+        if ([item.accessibilityIdentifier hasPrefix:@"fm.manage.row."]) row = (UIControl *)item;
+    }
+    UIImageView *listIcon = (UIImageView *)[row viewWithTag:9233].subviews.firstObject;
+    Check(@"list-loads-cached-art", [listIcon isKindOfClass:UIImageView.class] && listIcon.image && !listIcon.image.isSymbolImage, nil);
+    [row sendActionsForControlEvents:UIControlEventTouchUpInside];
+    LCOrbitAppDetailVC *detail = (LCOrbitAppDetailVC *)manager.settingsNavigation.topViewController;
+    if (![detail isKindOfClass:LCOrbitAppDetailVC.class]) {
+        Check(@"opens-detail", NO, nil);
+        [manager.overlayView removeFromSuperview];
+        return;
+    }
+    [detail loadViewIfNeeded];
+    [detail.view layoutIfNeeded];
+    UIImageView *detailIcon = (UIImageView *)detail.appIconView.subviews.firstObject;
+    Check(@"detail-reuses-list-art", detailIcon.image && detailIcon.image.CGImage == listIcon.image.CGImage &&
+        !detail.appIconView.userInteractionEnabled && CGRectGetWidth(detail.appIconView.bounds) == 42, nil);
+    for (NSString *channel in @[@"auto", @"source", @"github", @"bound"]) {
+        if ([channel isEqual:@"bound"]) [LCOrbitUpdateBinding bindRepo:@"fixture/test" bundleID:@"test.orbit"];
+        else [LCOrbitUpdateBinding setChannel:channel bundleID:@"test.orbit"];
+        [detail updateSettingsTheme:[detail valueForKey:@"theme"]];
+        UIControl *check = (UIControl *)[detail.view viewWithTag:9742];
+        BOOL enabled = ![channel isEqual:@"github"];
+        Check([@"detail-check-" stringByAppendingString:channel], check && check.enabled == enabled &&
+            [check.accessibilityLabel hasSuffix:enabled ? @"检测" : @"需先绑定仓库"] &&
+            [[check actionsForTarget:detail forControlEvent:UIControlEventTouchUpInside] containsObject:@"checkUpdate"], nil);
+    }
+    [LCOrbitUpdateBinding unbindBundleID:@"test.orbit"];
+    [LCOrbitUpdateBinding setChannel:@"auto" bundleID:@"test.orbit"];
+    NSString *petFolder = [LCOrbitPetStore.defaultStorageDirectory stringByAppendingPathComponent:@"otter"];
+    NSString *assets = [petFolder stringByAppendingPathComponent:@"assets"];
+    [NSFileManager.defaultManager createDirectoryAtPath:assets withIntermediateDirectories:YES attributes:nil error:NULL];
+    [png writeToFile:[assets stringByAppendingPathComponent:@"idle.png"] atomically:YES];
+    NSDictionary *theme = @{@"schemaVersion":@1, @"id":@"otter", @"version":@"1", @"author":@"test",
+        @"viewBox":@{@"x":@0, @"y":@0, @"width":@96, @"height":@96}, @"states":@{@"idle":@[@"idle.png"]}};
+    [[NSJSONSerialization dataWithJSONObject:theme options:0 error:NULL]
+        writeToFile:[petFolder stringByAppendingPathComponent:@"theme.json"] atomically:YES];
+    LCOrbitPetRuntime *runtime = LCOrbitPetRuntime.sharedRuntime;
+    [runtime selectInstalledPet:[LCOrbitPetStore inspectFolderAtPath:petFolder] enableBeadForm:YES];
+    [UIView performWithoutAnimation:^{
+        [manager drawOrb];
+        LCOrbitPetBeadView *pet = [manager valueForKey:@"beadPet"];
+        CGFloat width = view.bounds.size.width, size = manager.orb.bounds.size.width;
+        CFTimeInterval now = CACurrentMediaTime();
+        [pet _stepAtTime:now+11];
+        Check(@"pet-docks-outside-left", pet.onLeft && fabs(manager.orb.center.x + size*.1) < .01, nil);
+        [pet _stepAtTime:now+17];
+        Check(@"pet-peeks-left", fabs(manager.orb.center.x-size*.35) < .01, nil);
+        [manager.orb sendActionsForControlEvents:UIControlEventTouchDown];
+        Check(@"pet-wakes-left", fabs(manager.orb.center.x-size*.5-6) < .01, nil);
+        FixturePan *pan = [FixturePan new];
+        pan.fixtureState = UIGestureRecognizerStateBegan;
+        [manager pan:pan];
+        pan.fixtureState = UIGestureRecognizerStateChanged;
+        pan.fixtureTranslation = CGPointMake(width,0);
+        [manager pan:pan];
+        pan.fixtureState = UIGestureRecognizerStateEnded;
+        [manager pan:pan];
+        Check(@"pet-crosses-to-right", !pet.onLeft && !manager.left && fabs(manager.orb.center.x-width+size*.5+6) < .01, nil);
+        [pet _stepAtTime:now+11];
+        Check(@"pet-docks-outside-right", fabs(manager.orb.center.x-width-size*.1) < .01, nil);
+        [pet _stepAtTime:now+17];
+        Check(@"pet-peeks-right", fabs(manager.orb.center.x-width+size*.35) < .01, nil);
+        [pet _stepAtTime:now+19];
+        Check(@"pet-retracts-right", fabs(manager.orb.center.x-width-size*.1) < .01, nil);
+        manager.orbPreviewHost = [[UIView alloc] initWithFrame:view.bounds];
+        [manager refreshOrbPreview];
+        UIView *preview = manager.orbPreviewHost.subviews.firstObject;
+        LCOrbitPetBeadView *previewPet = (LCOrbitPetBeadView *)preview.subviews.firstObject;
+        [previewPet _stepAtTime:now+11];
+        Check(@"settings-preview-docks-right", fabs(preview.center.x-width-size*.1) < .01, nil);
+    }];
+    [manager.overlayView removeFromSuperview];
+    [runtime selectInstalledPet:nil enableBeadForm:NO];
+}
+
 static void RunUpdateIntegration(UIView *view) {
     LCOrbitPreferences *preferences = LCOrbitStorage.preferences;
     [preferences setBool:NO forKey:@"LCFloatingMenu.builtinSourcesEnabled"];
@@ -2027,6 +2131,7 @@ static void RunUpdateIntegration(UIView *view) {
     NSDictionary *original = @{@"CFBundleIdentifier":@"test.orbit", @"CFBundleVersion":@"1"};
     NSDictionary *package = @{@"CFBundleIdentifier":@"test.orbit", @"CFBundleVersion":@"2"};
     [original writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+    RunPetAndDetailChecks(view, folder);
     LCOrbitBackupZipWriter *writer = [[LCOrbitBackupZipWriter alloc] initWithPath:[documents stringByAppendingPathComponent:@"Example.ipa"]];
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:package format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
     Check(@"local-package", [writer addData:data name:@"Payload/Example.app/Info.plist" mode:0600] && [writer finish], nil);

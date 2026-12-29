@@ -183,14 +183,22 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
 
 @end
 
+CGFloat LCOrbitPetCenterX(LCOrbitPetPosition position, BOOL left, CGFloat width, CGFloat size) {
+    CGFloat inset = size * 0.5 + 6;
+    if (position == LCOrbitPetPositionDocked) inset = -size * 0.1;
+    if (position == LCOrbitPetPositionPeeking) inset = size * 0.35;
+    return left ? inset : width - inset;
+}
+
 @implementation LCOrbitPetStateSnapshot
+- (BOOL)dockedHidden { return self.position == LCOrbitPetPositionDocked; }
 @end
 
 @implementation LCOrbitPetStateMachine {
     double _lastActiveMs;
     double _nextPeekMs;
     BOOL _dragging;
-    BOOL _peeking;
+    double _peekEndMs;
 }
 
 - (instancetype)initWithPet:(LCOrbitInstalledPet *)pet nowMs:(double)nowMs {
@@ -208,20 +216,13 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
 
 - (void)resetTimersAtMs:(double)nowMs {
     _lastActiveMs = nowMs;
-    _peeking = NO;
-    _nextPeekMs = nowMs + (_hideDelaySec + _peekIntervalSec) * 1000.0;
+    _peekEndMs = 0;
+    _nextPeekMs = 0;
 }
 
 - (void)setDragging:(BOOL)dragging nowMs:(double)nowMs {
     _dragging = dragging;
     [self resetTimersAtMs:nowMs];
-}
-
-- (void)notifyCurrentClipFinishedOneShotAtMs:(double)nowMs {
-    if (_peeking) {
-        _peeking = NO;
-        _nextPeekMs = (_peekIntervalSec > 0) ? (nowMs + _peekIntervalSec * 1000.0) : 0;
-    }
 }
 
 - (LCOrbitPetStateSnapshot *)evaluateAtMs:(double)nowMs {
@@ -233,45 +234,40 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
 
     BOOL dockedHidden = (!_dragging && _hideDelaySec > 0 &&
                          (nowMs - _lastActiveMs) >= (double)_hideDelaySec * 1000.0);
-    if (dockedHidden && !_peeking && _peekIntervalSec > 0) {
-        if (_nextPeekMs <= 0) _nextPeekMs = nowMs + (double)_peekIntervalSec * 1000.0;
-        if (nowMs >= _nextPeekMs) {
-            _peeking = YES;
-        }
-    } else if (!dockedHidden) {
-        _peeking = NO;
+    if (!dockedHidden || _peekIntervalSec <= 0) {
+        _peekEndMs = 0;
+        _nextPeekMs = 0;
+    } else if (_peekEndMs > 0 && nowMs >= _peekEndMs) {
+        _peekEndMs = 0;
+        _nextPeekMs = nowMs + 450 + _peekIntervalSec * 1000.0;
+    } else if (!_peekEndMs) {
+        if (!_nextPeekMs) _nextPeekMs = nowMs + 450 + _peekIntervalSec * 1000.0;
+        if (nowMs >= _nextPeekMs) _peekEndMs = nowMs + 1800;
     }
+    snap.position = _peekEndMs ? LCOrbitPetPositionPeeking :
+        (dockedHidden ? LCOrbitPetPositionDocked : LCOrbitPetPositionVisible);
+    snap.layerAlpha = snap.dockedHidden ? LCOrbitClampPetDockedAlpha(_dockedAlphaPct) / 100.0 : 1.0;
 
     if (_dragging) {
         snap.state = LCOrbitPetLogicalStateDragging;
-        snap.dockedHidden = NO;
-        snap.layerAlpha = 1.0;
         snap.assetToken = _pet.dragFile ?: ([_pet primaryAssetForState:@"working" preferMini:NO] ?: [_pet primaryAssetForState:@"idle" preferMini:NO]);
     } else if (_selfUpdateAvailable) {
         snap.state = LCOrbitPetLogicalStateSelfUpdate;
         snap.alertTint = LCOrbitPetAlertTintRed;
-        snap.dockedHidden = NO;
-        snap.layerAlpha = 1.0;
         snap.assetToken = [_pet primaryAssetForState:@"alert" preferMini:YES]
             ?: ([_pet primaryAssetForState:@"error" preferMini:NO] ?: [_pet primaryAssetForState:@"idle" preferMini:NO]);
     } else if (_appUpdateAvailable) {
         snap.state = LCOrbitPetLogicalStateAppUpdate;
         snap.alertTint = LCOrbitPetAlertTintYellow;
-        snap.dockedHidden = NO;
-        snap.layerAlpha = 1.0;
         snap.assetToken = [_pet primaryAssetForState:@"notification" preferMini:NO]
             ?: ([_pet primaryAssetForState:@"attention" preferMini:NO] ?: [_pet primaryAssetForState:@"idle" preferMini:NO]);
-    } else if (_peeking) {
+    } else if (_peekEndMs) {
         snap.state = LCOrbitPetLogicalStatePeeking;
         snap.loopClip = NO;
-        snap.dockedHidden = NO;
-        snap.layerAlpha = 1.0;
         snap.assetToken = [_pet primaryAssetForState:@"peek" preferMini:YES]
             ?: ([_pet primaryAssetForState:@"waking" preferMini:NO] ?: [_pet primaryAssetForState:@"idle" preferMini:NO]);
     } else {
         snap.state = LCOrbitPetLogicalStateIdle;
-        snap.dockedHidden = dockedHidden;
-        snap.layerAlpha = dockedHidden ? ((CGFloat)LCOrbitClampPetDockedAlpha(_dockedAlphaPct) / 100.0) : 1.0;
         snap.assetToken = [_pet primaryAssetForState:@"idle" preferMini:dockedHidden] ?: @"";
     }
     return snap;

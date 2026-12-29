@@ -67,15 +67,39 @@ int main(int argc, const char **argv) {
         LCOrbitPetStateMachine *machine = [[LCOrbitPetStateMachine alloc] initWithPet:pet nowMs:0];
         assert([machine evaluateAtMs:0].state == LCOrbitPetLogicalStateIdle);
         assert([machine evaluateAtMs:10000].dockedHidden);
-        assert([machine evaluateAtMs:15000].state == LCOrbitPetLogicalStatePeeking);
-        [machine notifyCurrentClipFinishedOneShotAtMs:15100];
-        assert([machine evaluateAtMs:15200].dockedHidden);
+        assert([machine evaluateAtMs:15449].dockedHidden);
+        assert([machine evaluateAtMs:15450].state == LCOrbitPetLogicalStatePeeking);
+        assert([machine evaluateAtMs:17249].position == LCOrbitPetPositionPeeking);
+        assert([machine evaluateAtMs:17250].dockedHidden);
+        assert([machine evaluateAtMs:22699].dockedHidden);
+        assert([machine evaluateAtMs:22700].position == LCOrbitPetPositionPeeking);
+        machine.peekIntervalSec = 0;
+        assert([machine evaluateAtMs:22701].dockedHidden);
+        assert([machine evaluateAtMs:32701].dockedHidden);
         machine.appUpdateAvailable = YES;
-        assert([machine evaluateAtMs:16000].alertTint == LCOrbitPetAlertTintYellow);
+        assert([machine evaluateAtMs:33000].alertTint == LCOrbitPetAlertTintYellow);
+        assert([machine evaluateAtMs:33000].dockedHidden);
         machine.selfUpdateAvailable = YES;
-        assert([machine evaluateAtMs:17000].alertTint == LCOrbitPetAlertTintRed);
-        [machine setDragging:YES nowMs:18000];
-        assert([machine evaluateAtMs:18000].state == LCOrbitPetLogicalStateDragging);
+        assert([machine evaluateAtMs:34000].alertTint == LCOrbitPetAlertTintRed);
+        assert(fabs([machine evaluateAtMs:34000].layerAlpha - 0.2) < 0.001);
+        [machine setDragging:YES nowMs:35000];
+        assert([machine evaluateAtMs:35000].state == LCOrbitPetLogicalStateDragging);
+        assert([machine evaluateAtMs:49000].position == LCOrbitPetPositionVisible);
+        machine.onLeft = NO;
+        [machine setDragging:NO nowMs:50000];
+        assert([machine evaluateAtMs:50001].mirrored && ![machine evaluateAtMs:59999].dockedHidden);
+        assert([machine evaluateAtMs:60000].dockedHidden);
+        machine.hideDelaySec = 0;
+        assert([machine evaluateAtMs:60001].position == LCOrbitPetPositionVisible);
+        for (NSNumber *configured in @[@24, @85, @120]) {
+            CGFloat size = configured.doubleValue;
+            assert(LCOrbitPetCenterX(LCOrbitPetPositionVisible, YES, 390, size) == size/2+6);
+            assert(LCOrbitPetCenterX(LCOrbitPetPositionVisible, NO, 390, size) == 390-size/2-6);
+            assert(LCOrbitPetCenterX(LCOrbitPetPositionDocked, YES, 390, size) == -size*0.1);
+            assert(LCOrbitPetCenterX(LCOrbitPetPositionDocked, NO, 390, size) == 390+size*0.1);
+            assert(LCOrbitPetCenterX(LCOrbitPetPositionPeeking, YES, 390, size) == size*0.35);
+            assert(LCOrbitPetCenterX(LCOrbitPetPositionPeeking, NO, 390, size) == 390-size*0.35);
+        }
         puts("Pet scan, preview, resource validation and state transitions: PASS");
     }
 }
