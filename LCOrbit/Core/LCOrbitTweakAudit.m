@@ -1,4 +1,5 @@
 #import "LCOrbitTweakAudit.h"
+#import "LCOrbitTweakCenter.h"
 #import "LCOrbitLog.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitGuestService.h"
@@ -188,6 +189,8 @@ static void AuditItem(NSURL *url, BOOL recursive, NSString *scope,
                                      (long)error.code]];
         for(NSURL *item in items)
             AuditItem(item,NO,@"global",images,lines,&count);
+        for(NSDictionary *addon in [LCOrbitTweakCenter externalAddOns])
+            AuditItem([NSURL fileURLWithPath:addon[@"path"]],NO,@"UIAddOns",images,lines,&count);
         NSString *selected=guest[@"LCTweakFolder"];
         if([selected isKindOfClass:NSString.class] && selected.length &&
            ![selected containsString:@"/"] && ![selected isEqualToString:@".."]) {

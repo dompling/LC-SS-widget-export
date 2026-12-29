@@ -1,5 +1,6 @@
 #import "LCOrbitSharedTweaksViewController.h"
 #import "LCOrbitTweakSync.h"
+#import "LCOrbitTweakCenter.h"
 #import "LCOrbitTweakCenterViews.h"
 #import "LCOrbitHost.h"
 #import <math.h>
@@ -8,6 +9,8 @@
 @property(nonatomic,strong) UITableView *table;
 @property(nonatomic,strong) UILabel *summaryLabel;
 @property(nonatomic,copy) NSArray<NSDictionary *> *inventory;
+@property(nonatomic,copy) NSArray<NSDictionary *> *addOns;
+@property(nonatomic,assign) BOOL hasAddOnHost;
 @property(nonatomic,strong) NSMutableSet<NSString *> *selectedNames;
 @property(nonatomic,strong) UIColor *backgroundColor;
 @property(nonatomic,strong) UIColor *surfaceColor;
@@ -138,6 +141,9 @@
 }
 - (void)reloadInventory {
     self.inventory=[LCOrbitTweakSync pluginInventory];
+    self.hasAddOnHost=NSClassFromString(@"LCUITweakHelper") || NSClassFromString(@"LCAddOn") ||
+        NSClassFromString(@"LiveContainerSwiftUI.LCAddOn");
+    self.addOns=[LCOrbitTweakCenter externalAddOns];
     NSMutableSet<NSString *> *available=[NSMutableSet set];
     for(NSDictionary *item in self.inventory)
         if([self canSelect:item]) [available addObject:item[@"name"]];
@@ -257,17 +263,34 @@
         }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return self.addOns.count || self.hasAddOnHost ? 3 : 2;
+}
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if(section==2) return self.addOns.count;
     return section==0?1:(NSInteger)self.inventory.count;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if(section==2) return self.hasAddOnHost?@"新版 LC 的 AddOn 目录 · UIAddOns":@"UIAddOns";
     return section==0?@"App 管理":(self.inventory.count?@"全局插件列表":@"暂无可管理的全局 dylib");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     return section==0?@"在每个插件的详情中单独设置自动共享。关闭自动共享不会删除已有共享副本。":nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if(indexPath.section==2) {
+        NSDictionary *addon=self.addOns[indexPath.row];
+        UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"LCOrbitAddOn"];
+        if(!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"LCOrbitAddOn"];
+        cell.textLabel.text=addon[@"name"];
+        cell.textLabel.textColor=self.textColor;
+        cell.detailTextLabel.text=[addon[@"enabled"] boolValue]?@"已启用":@"已停用";
+        cell.detailTextLabel.textColor=self.secondaryColor;
+        cell.backgroundColor=self.surfaceColor;
+        cell.selectionStyle=UITableViewCellSelectionStyleNone;
+        cell.userInteractionEnabled=NO;
+        return cell;
+    }
     if(indexPath.section==0) {
         static NSString *appID=@"LCTweakAppAssignmentCell";
         UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:appID];
@@ -343,7 +366,7 @@
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    if(self.busy) return;
+    if(self.busy || indexPath.section==2) return;
     if(indexPath.section==0) {
         UIViewController *apps=[LCOrbitTweakCenterViews
             appAssignmentsWithBackground:self.backgroundColor surface:self.surfaceColor

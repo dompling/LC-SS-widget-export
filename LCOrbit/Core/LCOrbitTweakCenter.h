@@ -3,6 +3,7 @@
 NS_ASSUME_NONNULL_BEGIN
 // LC host-only operations. Operates on LC's existing LCTweakFolder loader mechanism.
 @interface LCOrbitTweakCenter : NSObject
++ (NSArray<NSDictionary *> *)externalAddOns;
 // Each guest includes path/title/shared/selectedFolder/managedFolder/conflict/assigned.
 + (NSArray<NSDictionary *> *)guests;
 + (NSArray<NSDictionary *> *)sourcePluginsForGuest:(NSDictionary *)guest;

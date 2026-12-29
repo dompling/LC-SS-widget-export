@@ -90,6 +90,23 @@ int main(int argc, const char **argv) {
         for (NSString *path in @[@"Applications/A.app/file", @"Data/Application/uuid1/file", @"Data/Application/uuid2/file",
                                   @"cache/file", @"Applications/SideStore.app/file", @"test.tmp"])
             assert(![reader entryNamed:[@"documents" stringByAppendingPathComponent:path]]);
+        NSString *addons = [root stringByAppendingPathComponent:@"Tweaks/UIAddOns"];
+        NSString *framework = [addons stringByAppendingPathComponent:@"Kit.framework.disabled"];
+        assert([files createDirectoryAtPath:framework withIntermediateDirectories:YES attributes:nil error:NULL]);
+        NSString *binary = [framework stringByAppendingPathComponent:@"Kit"];
+        assert([data writeToFile:binary atomically:YES]);
+        assert([data writeToFile:[framework stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+        assert([data writeToFile:[addons stringByAppendingPathComponent:@"Kit.dylib"] atomically:YES]);
+        NSURL *addonArchive = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"LCOrbitBackup-addon.zip"]];
+        assert([LCOrbitBackupEngine createArchiveAtURL:addonArchive roots:roots progress:nil error:NULL]);
+        catalog = [LCOrbitBackupEngine restoreCatalogAtURL:addonArchive error:NULL];
+        NSString *group = @"documents/Tweaks/UIAddOns/Kit.framework.disabled";
+        assert([catalog[@"paths"][group] count] == 2);
+        assert([catalog[@"paths"][@"documents/Tweaks/UIAddOns/Kit.dylib"] count] == 1);
+        assert([files removeItemAtPath:binary error:NULL]);
+        assert([LCOrbitBackupEngine mergeArchiveAtURL:addonArchive roots:roots catalog:catalog
+            selection:[NSSet setWithObject:group] mirror:NO progress:nil error:NULL]);
+        assert([data isEqual:[NSData dataWithContentsOfFile:binary]]);
         [prefs setBool:YES forKey:@"LCFloatingMenu.backupKeepOnly"];
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"testAnisette":@"test"}];
         NSURL *only = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"LCOrbitBackup-only.zip"]];

@@ -12,12 +12,19 @@ static NSHashTable<UIView *> *hosts;
 static NSHashTable<UINavigationBar *> *bars;
 static char imageKey, overlayKey, buttonKey;
 static BOOL versionStyle;
+static Class gridCellClass;
+static Class gridControllerClass;
 
 BOOL LCOrbitHasAppUpdates(void) {
     return updates.count > 0;
 }
 
 BOOL LCOrbitIsAppsBar(UINavigationBar *bar) {
+    if (gridControllerClass && [bar.delegate isKindOfClass:UINavigationController.class]) {
+        UIViewController *top = ((UINavigationController *)bar.delegate).topViewController;
+        if ([top isKindOfClass:gridControllerClass])
+            return bar.window && !bar.hidden && !top.isEditing && top.navigationItem == bar.topItem;
+    }
     return bar.window && !bar.hidden && [bar.topItem.title isEqual:NSLocalizedString(@"lc.appList.myApps", nil)];
 }
 
@@ -116,7 +123,9 @@ static void RefreshQueueButton(UINavigationBar *bar) {
         [UIView performWithoutAnimation:^{
             if (@available(iOS 16.0, *)) {
                 NSArray *groups = item.trailingItemGroups ?: @[];
-                if (groups.count || !item.rightBarButtonItems.count) {
+                BOOL grid = gridControllerClass && [bar.delegate isKindOfClass:UINavigationController.class] &&
+                    [((UINavigationController *)bar.delegate).topViewController isKindOfClass:gridControllerClass];
+                if (groups.count && !grid) {
                     UIBarButtonItemGroup *pluginGroup = [entry creatingFixedGroup];
                     item.trailingItemGroups = [@[pluginGroup] arrayByAddingObjectsFromArray:groups];
                     return;
@@ -159,6 +168,7 @@ static void UpdateToolbar(UINavigationBar *bar) {
             observer = [LCOrbitQueueBarObserver new];
             objc_setAssociatedObject(item, &queueObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [item addObserver:observer forKeyPath:@"trailingItemGroups" options:0 context:NULL];
+            [item addObserver:observer forKeyPath:@"rightBarButtonItems" options:0 context:NULL];
         }
         observer.bar = bar;
     }
@@ -246,29 +256,58 @@ static void UpdateToolbar(UINavigationBar *bar) {
 }
 @end
 
+static id OrbitGetter(id receiver, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if (![receiver respondsToSelector:selector]) return nil;
+    NSMethodSignature *signature = [receiver methodSignatureForSelector:selector];
+    if (signature.numberOfArguments != 2 || signature.methodReturnType[0] != '@') return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(receiver, selector);
+}
+
+static NSString *GridBundle(UICollectionViewCell *cell, UIImage *image) {
+    if (!image || image.isSymbolImage) return nil;
+    id identity = objc_getAssociatedObject(image, &imageKey);
+    if (identity) return [identity isKindOfClass:NSString.class] ? identity : nil;
+    if (!cell.accessibilityLabel.length || !updates.count) return nil;
+    id models = OrbitGetter(NSClassFromString(@"LCUITweakHelper"), @"apps");
+    if (![models isKindOfClass:NSArray.class]) return nil;
+    for (id model in models) {
+        if (![cell.accessibilityLabel isEqual:OrbitGetter(model, @"displayName")]) continue;
+        id info = OrbitGetter(model, @"appInfo");
+        SEL icon = NSSelectorFromString(@"iconIsDarkIcon:");
+        if (![info isKindOfClass:NSClassFromString(@"LCAppInfo")] || ![info respondsToSelector:icon]) continue;
+        UIImage *(*getIcon)(id, SEL, BOOL) = (void *)objc_msgSend;
+        if (getIcon(info, icon, NO) == image || getIcon(info, icon, YES) == image) break;
+    }
+    identity = objc_getAssociatedObject(image, &imageKey);
+    return [identity isKindOfClass:NSString.class] ? identity : nil;
+}
+
 static void UpdateIcon(UIView *host) {
     [hosts addObject:host];
+    UICollectionViewCell *cell = [host isKindOfClass:gridCellClass] ? (UICollectionViewCell *)host : nil;
+    UIView *container = cell ? cell.contentView : host;
     LCOrbitUpdateBadge *badge = objc_getAssociatedObject(host, &overlayKey);
     UIImageView *icon = nil;
     NSString *bundle = nil;
-    NSMutableArray *views = [NSMutableArray arrayWithObject:host];
+    NSMutableArray *views = [NSMutableArray arrayWithObject:container];
     while (views.count) {
         UIView *view = views.lastObject;
         [views removeLastObject];
         if (view == badge || view == badge.maskOverlay) continue;
-        if ([view isKindOfClass:UILabel.class]) {
+        if (!cell && [view isKindOfClass:UILabel.class]) {
             NSString *label = [(UILabel *)view text];
             NSRange separator = [label rangeOfString:@" - " options:NSBackwardsSearch];
             if (separator.length) bundle = [label substringFromIndex:NSMaxRange(separator)];
         }
         if ([view isKindOfClass:UIImageView.class]) {
             CGSize size = view.bounds.size;
-            if (size.width >= 36 && fabs(size.width - size.height) < 8 &&
+            if ((!cell || view.superview == container) && size.width >= (cell ? 1 : 36) && fabs(size.width - size.height) < 8 &&
                 size.width > icon.bounds.size.width) icon = (UIImageView *)view;
         }
         [views addObjectsFromArray:view.subviews];
     }
-    bundle = bundle ?: objc_getAssociatedObject(icon.image, &imageKey);
+    if (cell) bundle = GridBundle(cell, icon.image);
     NSDictionary *update = bundle ? updates[bundle] : nil;
     LCOrbitUpdateProgress *progress = bundle ? [LCOrbitUpdateInstall progressForBundle:bundle] : nil;
     if (!icon || (!update && !progress.showsMask)) {
@@ -290,7 +329,7 @@ static void UpdateIcon(UIView *host) {
         badge.maskOverlay = mask;
         objc_setAssociatedObject(host, &overlayKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CGRect rect = [icon convertRect:icon.bounds toView:host];
+    CGRect rect = [icon convertRect:icon.bounds toView:container];
     badge.bundleID = bundle;
     badge.hidden = progress.showsMask;
     LCOrbitIconMask *mask = badge.maskOverlay;
@@ -306,10 +345,10 @@ static void UpdateIcon(UIView *host) {
     CGFloat height = title.length ? 19 : 15;
     CGFloat width = title.length ? MIN(75, MAX(30, badge.titleLabel.intrinsicContentSize.width + 10)) : height;
     badge.layer.cornerRadius = height / 2;
-    badge.frame = CGRectMake(MAX(0, MIN(CGRectGetWidth(host.bounds)-width, CGRectGetMaxX(rect)-width+8)),
+    badge.frame = CGRectMake(MAX(0, MIN(CGRectGetWidth(container.bounds)-width, CGRectGetMaxX(rect)-width+8)),
                              MAX(0, CGRectGetMinY(rect)-8), width, height);
-    if (mask.superview != host) [host addSubview:mask];
-    if (badge.superview != host) [host addSubview:badge];
+    if (mask.superview != container) [container addSubview:mask];
+    if (badge.superview != container) [container addSubview:badge];
 }
 
 void LCOrbitRefreshUpdateBadges(void) {
@@ -334,6 +373,7 @@ static Class OrbitViewClass(NSString *suffix) {
 }
 
 static void ObserveLayout(Class cls, BOOL toolbar) {
+    if (!cls || ![cls isSubclassOfClass:UIView.class]) return;
     SEL selector = @selector(layoutSubviews);
     Method method = class_getInstanceMethod(cls, selector);
     if (!method) return;
@@ -371,17 +411,25 @@ void LCOrbitStartUpdateHost(void) {
         bars = NSHashTable.weakObjectsHashTable;
         Class banner = OrbitViewClass(@"LCAppBannerRootView");
         Class cell = OrbitViewClass(@"LCAppIconCell");
+        if (![cell isSubclassOfClass:UICollectionViewCell.class]) cell = Nil;
+        gridCellClass = cell;
+        gridControllerClass = OrbitViewClass(@"LCAppListViewController");
         Class info = NSClassFromString(@"LCAppInfo");
         SEL selector = NSSelectorFromString(@"iconIsDarkIcon:");
         Method method = class_getInstanceMethod(info, selector);
-        if (cell && method) {
+        if (cell && method && method_getNumberOfArguments(method) == 3 &&
+            method_getTypeEncoding(method)[0] == '@') {
             UIImage *(*original)(id, SEL, BOOL) = (void *)method_getImplementation(method);
             IMP replacement = imp_implementationWithBlock(^UIImage *(id app, BOOL dark) {
                 UIImage *image = original(app, selector, dark);
                 SEL getID = NSSelectorFromString(@"bundleIdentifier");
                 if (image && [app respondsToSelector:getID]) {
                     NSString *bundle = ((id (*)(id, SEL))objc_msgSend)(app, getID);
-                    objc_setAssociatedObject(image, &imageKey, bundle, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                    if ([bundle isKindOfClass:NSString.class] && bundle.length) {
+                        id previous = objc_getAssociatedObject(image, &imageKey);
+                        id identity = previous && ![previous isEqual:bundle] ? NSNull.null : bundle;
+                        objc_setAssociatedObject(image, &imageKey, identity, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
                 }
                 return image;
             });
@@ -389,6 +437,19 @@ void LCOrbitStartUpdateHost(void) {
         }
         ObserveLayout(banner, NO);
         ObserveLayout(cell, NO);
+        SEL reuse = @selector(prepareForReuse);
+        Method prepare = class_getInstanceMethod(cell, reuse);
+        if (cell && prepare) {
+            void (*original)(id, SEL) = (void *)method_getImplementation(prepare);
+            IMP replacement = imp_implementationWithBlock(^(UICollectionViewCell *view) {
+                LCOrbitUpdateBadge *badge = objc_getAssociatedObject(view, &overlayKey);
+                [badge.maskOverlay removeFromSuperview];
+                [badge removeFromSuperview];
+                badge.bundleID = nil;
+                original(view, reuse);
+            });
+            class_replaceMethod(cell, reuse, replacement, method_getTypeEncoding(prepare));
+        }
         ObserveLayout(UINavigationBar.class, YES);
         [NSNotificationCenter.defaultCenter addObserverForName:LCOrbitUpdatesDidChangeNotification object:nil
             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { ReloadUpdates(); }];

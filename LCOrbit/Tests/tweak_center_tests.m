@@ -179,6 +179,20 @@ int main(int argc,const char **argv) {
         void *handles[2]={NULL,NULL};
         @try {
             Directory(Root(NO,@"Tweaks"));Directory(Root(YES,@"Tweaks"));
+            NSString *addons=[Root(NO,@"Tweaks") stringByAppendingPathComponent:@"UIAddOns"];
+            Directory([addons stringByAppendingPathComponent:@"Test.framework.disabled"]);
+            Directory([addons stringByAppendingPathComponent:@"Invalid.dylib"]);
+            [NSData.data writeToFile:[addons stringByAppendingPathComponent:@"Example.dylib"] atomically:YES];
+            [NSData.data writeToFile:[addons stringByAppendingPathComponent:@".hidden.dylib"] atomically:YES];
+            [fm createSymbolicLinkAtPath:[addons stringByAppendingPathComponent:@"Link.dylib"]
+                     withDestinationPath:[addons stringByAppendingPathComponent:@"Example.dylib"] error:NULL];
+            NSArray *items=LCOrbitTweakCenter.externalAddOns;
+            Check(items.count==2 && [Find(items,@"name",@"Example.dylib")[@"enabled"] boolValue],@"recognize external UIAddOns without links or hidden files");
+            Check(Find(items,@"name",@"Test.framework") && ![Find(items,@"name",@"Test.framework")[@"enabled"] boolValue],@"disabled framework retains its identity");
+            Check(!Find(LCOrbitTweakSync.pluginInventory,@"name",@"Example.dylib"),@"add-ons are not global share candidates");
+            HostMode=NO;
+            Check(!LCOrbitTweakCenter.externalAddOns.count,@"guest cannot inspect UI add-ons");
+            HostMode=YES;
             NSArray *names=@[@"A.dylib",@"B.dylib"];
             for(NSUInteger i=0;i<2;i++) {
                 NSString *target=[Root(NO,@"Tweaks") stringByAppendingPathComponent:names[i]];

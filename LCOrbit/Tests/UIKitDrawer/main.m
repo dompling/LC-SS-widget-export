@@ -2130,6 +2130,51 @@ static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
     [runtime selectInstalledPet:nil enableBeadForm:NO];
 }
 
+@interface LCAppBannerRootView : UIView
+@end
+@implementation LCAppBannerRootView
+@end
+
+@interface LCAppIconCell : UICollectionViewCell
+@end
+@implementation LCAppIconCell
+@end
+
+@interface LCAppInfo : NSObject
+@property(nonatomic,strong) UIImage *art;
+@end
+@implementation LCAppInfo
+- (NSString *)bundleIdentifier { return @"test.orbit"; }
+- (UIImage *)iconIsDarkIcon:(BOOL)dark { return self.art; }
+@end
+
+@interface LCOrbitGridModelFixture : NSObject
+@property(nonatomic,strong) LCAppInfo *appInfo;
+@end
+@implementation LCOrbitGridModelFixture
+- (NSString *)displayName { return @"Example - Name"; }
+@end
+
+@interface LCUITweakHelper : NSObject
+@end
+@implementation LCUITweakHelper
++ (NSArray *)apps {
+    static LCOrbitGridModelFixture *model;
+    if (!model) {
+        model = [LCOrbitGridModelFixture new];
+        model.appInfo = [LCAppInfo new];
+        model.appInfo.art = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(64,64)]
+            imageWithActions:^(UIGraphicsImageRendererContext *context) { [context fillRect:CGRectMake(0,0,64,64)]; }];
+    }
+    return @[model];
+}
+@end
+
+static UIView *UpdateOverlay(UIView *view, NSString *name) {
+    for (UIView *child in view.subviews) if ([child isKindOfClass:NSClassFromString(name)]) return child;
+    return nil;
+}
+
 static void RunUpdateIntegration(UIView *view) {
     LCOrbitPreferences *preferences = LCOrbitStorage.preferences;
     [preferences setBool:NO forKey:@"LCFloatingMenu.builtinSourcesEnabled"];
@@ -2153,8 +2198,32 @@ static void RunUpdateIntegration(UIView *view) {
     item.trailingItemGroups = @[group];
     bar.items = @[item];
     [view addSubview:bar];
+    UINavigationBar *gridBar = [[UINavigationBar alloc] initWithFrame:CGRectMake(0, 100, 390, 50)];
+    UINavigationItem *gridItem = [[UINavigationItem alloc] initWithTitle:item.title];
+    UIBarButtonItem *link = [[UIBarButtonItem alloc] initWithTitle:@"Link" style:UIBarButtonItemStylePlain target:nil action:NULL];
+    gridItem.rightBarButtonItems = @[link];
+    gridBar.items = @[gridItem];
+    [view addSubview:gridBar];
+    LCAppIconCell *cell = [[LCAppIconCell alloc] initWithFrame:CGRectMake(0,170,90,100)];
+    LCOrbitGridModelFixture *model = LCUITweakHelper.apps.firstObject;
+    UIImageView *gridImage = [[UIImageView alloc] initWithFrame:CGRectMake(8,8,64,64)];
+    gridImage.image = [model.appInfo iconIsDarkIcon:NO];
+    cell.accessibilityLabel = model.displayName;
+    [cell.contentView addSubview:gridImage];
+    [view addSubview:cell];
+    LCAppBannerRootView *banner = [[LCAppBannerRootView alloc] initWithFrame:CGRectMake(0,290,320,90)];
+    UILabel *versionLabel = [UILabel new];
+    versionLabel.text = @"1 - test.orbit";
+    [banner addSubview:versionLabel];
+    [banner addSubview:[[UIImageView alloc] initWithFrame:CGRectMake(8,8,60,60)]];
+    [view addSubview:banner];
     LCOrbitStartUpdateHost();
     LCOrbitStartUpdateHost();
+    Check(@"uikit-toolbar-preserved", gridItem.rightBarButtonItems.count == 2 && gridItem.rightBarButtonItems.firstObject == link, nil);
+    gridItem.rightBarButtonItems = @[link];
+    LCOrbitRefreshUpdateBadges();
+    LCOrbitRefreshUpdateBadges();
+    Check(@"uikit-toolbar-rebuilt-once", gridItem.rightBarButtonItems.count == 2 && gridItem.rightBarButtonItems.firstObject == link, nil);
     Check(@"single-host-group-preserved", item.trailingItemGroups.count == 2 && [item.trailingItemGroups containsObject:group], nil);
     UIButton *button = (UIButton *)item.trailingItemGroups.firstObject.barButtonItems.firstObject.customView;
     Check(@"empty-queue-check-enabled", button.enabled && [button.accessibilityLabel isEqual:@"立即检测"], nil);
@@ -2200,6 +2269,17 @@ static void RunUpdateIntegration(UIView *view) {
     [button sendActionsForControlEvents:UIControlEventTouchUpInside];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         Check(@"local-update-visible", LCOrbitHasAppUpdates() && button.enabled, nil);
+        Check(@"banner-badge", UpdateOverlay(banner, @"LCOrbitUpdateBadge") != nil, nil);
+        Check(@"cached-grid-image-badge", UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") != nil, nil);
+        [cell prepareForReuse];
+        Check(@"grid-reuse-clears-overlays", !UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") &&
+            !UpdateOverlay(cell.contentView, @"LCOrbitIconMask"), nil);
+        gridImage.image = [UIImage systemImageNamed:@"app"];
+        LCOrbitRefreshUpdateBadges();
+        Check(@"grid-unknown-image-not-bound-by-title", !UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge"), nil);
+        gridImage.image = [model.appInfo iconIsDarkIcon:YES];
+        LCOrbitRefreshUpdateBadges();
+        Check(@"reconfigured-grid-badge", UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") != nil, nil);
         [button sendActionsForControlEvents:UIControlEventTouchUpInside];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             Check(@"busy-host-stops-queue", !LCOrbitUpdateInstall.busy && LCOrbitHasAppUpdates(), nil);
@@ -2208,6 +2288,8 @@ static void RunUpdateIntegration(UIView *view) {
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             Check(@"awaiting-host", LCOrbitUpdateInstall.busy && cancelledTicket != nil, nil);
+            UIView *gridMask = UpdateOverlay(cell.contentView, @"LCOrbitIconMask");
+            Check(@"grid-progress-mask", gridMask && !gridMask.hidden && CGRectEqualToRect(gridMask.frame, gridImage.frame), nil);
             [button sendActionsForControlEvents:UIControlEventTouchUpInside];
             Check(@"cancel-stops-queue", !LCOrbitUpdateInstall.busy && [cancelledTicket[@"cancelled"] boolValue], nil);
             if (cancelledTicket) [files removeItemAtURL:cancelledTicket[@"file"] error:NULL];

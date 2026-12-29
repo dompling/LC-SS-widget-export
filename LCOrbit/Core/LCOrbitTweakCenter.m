@@ -76,6 +76,25 @@ static NSString *TCResult(NSString *action,NSString *message) {
     return message;
 }
 @implementation LCOrbitTweakCenter
++ (NSArray<NSDictionary *> *)externalAddOns {
+    if(![LCOrbitHost isHostUI]) return @[];
+    NSString *root=TCRoot(NO);
+    NSString *directory=[root stringByAppendingPathComponent:@"UIAddOns"];
+    if(!TCDirectory(root) || !TCDirectory(directory)) return @[];
+    NSArray *names=[NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:NULL];
+    NSMutableArray *items=[NSMutableArray array];
+    for(NSString *entry in [names sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+        if([entry hasPrefix:@"."]) continue;
+        BOOL disabled=[entry hasSuffix:@".disabled"];
+        NSString *name=disabled?entry.stringByDeletingPathExtension:entry;
+        NSString *path=[directory stringByAppendingPathComponent:entry];
+        if(([name hasSuffix:@".dylib"] && TCRegular(path)) ||
+           ([name hasSuffix:@".framework"] && TCDirectory(path))) {
+            [items addObject:@{@"name":name,@"path":path,@"enabled":@(!disabled)}];
+        }
+    }
+    return items.copy;
+}
 + (NSArray<NSDictionary *> *)guests {
     if(![LCOrbitHost isHostUI]) return @[];
     NSMutableArray *result=[NSMutableArray array];
