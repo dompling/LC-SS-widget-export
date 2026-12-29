@@ -2326,6 +2326,9 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
     [self draw];
     [self scheduleAppearanceCheck];
     [self checkOrbUpdateIfNeeded];
+    // 冷启动时 DidBecomeActive 可能已经错过，这里补一次角标宿主安装。
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)
+        LCOrbitStartUpdateHost();
     if(FMHostUI()) {
         [self checkAutoLaunchLastAppIfNeeded];
     }
