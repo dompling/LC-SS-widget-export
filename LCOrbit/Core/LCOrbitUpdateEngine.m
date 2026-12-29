@@ -3,6 +3,8 @@
 #import "LCOrbitGuestService.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitBackupZip.h"
+#import "LCOrbitGitHub.h"
+#import "LCOrbitStorage.h"
 #import <UIKit/UIKit.h>
 
 NSString *const LCOrbitUpdatesDidChangeNotification = @"LCOrbitUpdatesDidChangeNotification";
@@ -191,6 +193,7 @@ static void SaveUpdates(NSDictionary *updates) {
         if (bid.length) byBid[bid] = app;
         if (cf.length && !byBid[cf]) byBid[cf] = app;
     }
+    (void)token; // GitHub credentials come from LCOrbitGitHub, never the caller.
     NSDictionary *ignored = Dict(UpdateRead(@"ignoredVersions"));
     NSArray<NSURL *> *sources = [self sourceURLs];
     NSInteger total = (NSInteger)(sources.count + apps.count);
@@ -206,8 +209,6 @@ static void SaveUpdates(NSDictionary *updates) {
         dispatch_group_enter(group);
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:source];
         request.timeoutInterval = 20;
-        [request setValue:(token.length ? [@"Bearer " stringByAppendingString:token] : nil)
-       forHTTPHeaderField:@"Authorization"];
         NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:request
             completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
             NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class]
@@ -245,22 +246,67 @@ static void SaveUpdates(NSDictionary *updates) {
         [task resume];
     }
 
-    // GitHub mode: only for apps with a bound repository.
+    // GitHub mode: bound repositories first, then candidate search for the
+    // rest. All GitHub traffic goes through LCOrbitGitHub (host Keychain
+    // credentials, shared rate-limit handling) — never a second credential path.
+    NSInteger scope = [[LCOrbitStorage preferences] integerForKey:@"LCFloatingMenu.updateCheckScope"];
+    BOOL scopeAllowsGitHub = (scope == 1 || scope == 2);
     NSDictionary *bindings = Dict(UpdateRead(@"githubBindings"));
+    NSDictionary *channelPrefs = Dict(UpdateRead(@"channelPrefs"));
     for (NSDictionary *app in apps) {
         NSString *bid = Str(app[@"bundleId"]);
         NSString *repo = bid ? Str(bindings[bid]) : nil;
-        if (!repo.length) { @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); } continue; }
-        dispatch_group_enter(group);
+        if (!scopeAllowsGitHub || (bid.length && !OrbitChannelAllowsGitHub(channelPrefs, bid))) {
+            @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
+            continue;
+        }
+        if (!repo.length) {
+            // Unbound: search only when this app's candidate research is due.
+            NSDictionary *candidate = Dict(Dict(UpdateRead(@"githubCandidates"))[bid]);
+            if (bid.length && OrbitShouldResearchCandidate(candidate, NSDate.date.timeIntervalSince1970, force)) {
+                dispatch_group_enter(group);
+                dispatch_async(queue, ^{
+                    BOOL stopped = NO;
+                    NSArray *verified = [LCOrbitUpdateBinding searchCandidatesForApp:app token:@"" progress:nil stopped:&stopped];
+                    if (verified.count) {
+                        NSString *tag = Str(verified.firstObject[@"latestTag"]);
+                        NSDictionary *top = verified.firstObject;
+                        NSString *localVersion = Str(app[@"version"]) ?: @"";
+                        if (tag.length && OrbitVMCompareVersions(tag, localVersion) == NSOrderedDescending &&
+                            ![LCOrbitUpdateBinding isIgnored:bid version:tag]) {
+                            @synchronized (found) {
+                                found[bid] = @{@"bundleId": bid, @"appName": Str(app[@"name"]) ?: bid,
+                                               @"localVersion": localVersion, @"latestVersion": tag,
+                                               @"sourceName": [@"GitHub " stringByAppendingString:Str(top[@"repo"]) ?: @""],
+                                               @"sourceURL": [@"https://github.com/" stringByAppendingString:Str(top[@"repo"]) ?: @""],
+                                               @"downloadURL": Str(top[@"downloadURL"]) ?: @"",
+                                               @"notes": @"", @"kind": @1};
+                            }
+                        }
+                        // 候选与置信度自动绑定（评分≥100 且领先≥25）
+                        [LCOrbitUpdateBinding autoBindIfConfident:verified app:app];
+                    }
+                    @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 搜索"); }
+                    dispatch_group_leave(group);
+                });
+            } else {
+                @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
+            }
+            continue;
+        }
         NSString *urlString = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=10", repo];
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlString]];
-        request.timeoutInterval = 20;
+        NSError *requestError = nil;
+        NSMutableURLRequest *request = [LCOrbitGitHub requestForURL:[NSURL URLWithString:urlString]
+                                                           timeout:20 error:&requestError];
+        if (!request) {
+            @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
+            continue;
+        }
         [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
-        if (token.length) [request setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
-        NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:request
-            completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class]
-                ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        dispatch_group_enter(group);
+        [LCOrbitGitHub performRequest:request
+                          completion:^(NSData *data, NSHTTPURLResponse *response, NSError *error) {
+            NSInteger code = response.statusCode;
             if (data.length && !error && code == 200) {
                 id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
                 if ([json isKindOfClass:NSArray.class]) {
@@ -283,7 +329,6 @@ static void SaveUpdates(NSDictionary *updates) {
             @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
             dispatch_group_leave(group);
         }];
-        [task resume];
     }
 
     dispatch_group_notify(group, queue, ^{

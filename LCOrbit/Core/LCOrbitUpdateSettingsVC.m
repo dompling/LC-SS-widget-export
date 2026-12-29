@@ -1,6 +1,7 @@
 #import "LCOrbitUpdateSettingsVC.h"
 #import "LCOrbitSettingsPolicy.h"
 #import "LCOrbitUpdateEngine.h"
+#import "LCOrbitUpdateBinding.h"
 #import "LCOrbitStorage.h"
 
 static NSString *const kAutoCheckUpdateKey = @"LCFloatingMenu.autoCheckUpdate";
@@ -201,17 +202,34 @@ static NSString *const kUpdateScopeKey     = @"LCFloatingMenu.updateCheckScope";
 }
 
 - (void)openBindings {
-    NSArray *rows = @[
-        @{@"title": @"待确认", @"value": @"0"},
-        @{@"title": @"其他 App", @"value": @"0"}
-    ];
+    NSDictionary *sections = [LCOrbitUpdateBinding sectionsForApps:LCOrbitUpdateEngine.installedApps];
+    NSArray<NSDictionary *> *pending = sections[@"pending"] ?: @[];
+    NSArray<NSDictionary *> *other = sections[@"other"] ?: @[];
+    NSArray<NSDictionary *> *bound = sections[@"bound"] ?: @[];
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *rows = [NSMutableArray array];
+    [rows addObject:@{@"title": @"已绑定", @"value": @(bound.count).stringValue}];
+    [rows addObject:@{@"title": @"待确认", @"value": @(pending.count).stringValue}];
+    [rows addObject:@{@"title": @"其他 App", @"value": @(other.count).stringValue}];
+    for (NSDictionary *app in pending) {
+        NSString *name = app[@"name"] ?: app[@"bundleId"] ?: @"";
+        [rows addObject:@{@"title": name, @"value": @"待确认"}];
+    }
     LCOrbitUpdateListPlaceholderVC *vc = [[LCOrbitUpdateListPlaceholderVC alloc]
         initWithTitle:@"候选绑定" rows:rows theme:self.theme];
     [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)openIgnoreList {
-    NSArray *rows = @[@{@"title": @"已忽略", @"value": @"0"}];
+    NSArray<NSDictionary *> *entries = [LCOrbitUpdateBinding ignoredEntries];
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *rows = [NSMutableArray array];
+    [rows addObject:@{@"title": @"已忽略", @"value": @(entries.count).stringValue}];
+    for (NSDictionary *entry in entries) {
+        NSString *name = entry[@"appName"] ?: entry[@"bid"] ?: @"";
+        NSString *type = [entry[@"type"] isEqual:@"app"] ? @"App 忽略" : @"版本忽略";
+        NSString *version = entry[@"version"] ?: @"";
+        NSString *value = version.length ? [NSString stringWithFormat:@"%@ · %@", type, version] : type;
+        [rows addObject:@{@"title": name, @"value": value}];
+    }
     LCOrbitUpdateListPlaceholderVC *vc = [[LCOrbitUpdateListPlaceholderVC alloc]
         initWithTitle:@"忽略列表" rows:rows theme:self.theme];
     [self.navigationController pushViewController:vc animated:YES];

@@ -20,6 +20,15 @@ static inline void UpdateWrite(NSString *key, id value) {
 + (NSString *)resolveItems:(NSArray *)items app:(NSDictionary *)app complete:(BOOL)complete;
 @end
 
+/// GitHub 全网搜索（走 LCOrbitGitHub）。实现见 LCOrbitUpdateSearch.m。
+@interface LCOrbitUpdateBinding (Search)
++ (NSArray<NSDictionary *> *)searchCandidatesForApp:(NSDictionary *)app
+                                              token:(NSString *)token
+                                           progress:(void (^)(NSString *stage))progress
+                                            stopped:(BOOL *)stoppedOut;
++ (BOOL)autoBindIfConfident:(NSArray *)verified app:(NSDictionary *)app;
+@end
+
 static inline NSString *OrbitSearchSafeString(id v) {
     return [v isKindOfClass:NSString.class] ? v
          : ([v isKindOfClass:NSNumber.class] ? [v stringValue] : nil);
