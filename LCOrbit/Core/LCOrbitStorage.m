@@ -43,6 +43,7 @@ static BOOL JSONValue(id value) {
 }
 static BOOL PreferenceValue(NSString *key,id value) {
     if(!JSONValue(value)) return NO;
+    if([key hasPrefix:@"LCOrbit.module.update."]) return YES;
     NSString *name=[key hasPrefix:@"LCFloatingMenu."]?[key substringFromIndex:15]:key;
     if([name isEqual:@"taskSwitcherMode"])
         return [value isKindOfClass:NSNumber.class] && [@[@0,@1,@2] containsObject:value];

@@ -428,8 +428,7 @@ static void SaveUpdates(NSDictionary *updates) {
             gUpdates = [next mutableCopy];
             SaveUpdates(next);
         }
-        NSString *now = [NSString stringWithFormat:@"%f", NSDate.date.timeIntervalSince1970];
-        UpdateWrite(kKeyLastCheck, now);
+        UpdateWrite(kKeyLastCheck, @(NSDate.date.timeIntervalSince1970));
         PostChange();
         [LCOrbitUpdateNotify notifyNewUpdatesFrom:previousForNotify to:next];
         // 检测诊断写进运行日志（设置 → 诊断日志 → 微珠运行日志可见）。

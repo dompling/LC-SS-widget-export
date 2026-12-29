@@ -217,6 +217,19 @@ int main(int argc,const char **argv) { @autoreleasepool {
     [prefs setInteger:0 forKey:@"LCMultitaskMode"];
     Expect([Legacy integerForKey:@"LCMultitaskMode"]==0 && Document(file)[@"preferences"][@"LCMultitaskMode"]==nil,@"native keys stay delegated to native defaults");
     TestReadSnapshots(home,file,prefs);
+    NSDictionary *updateValues=@{@"updates":@{@"app":@{@"latestVersion":@"2"}},
+        @"githubBindings":@{@"app":@"owner/repo"},@"sourceCoveredBids":@[@"app"],
+        @"lastCheck":@123.25,@"channel":@"stable"};
+    for(NSString *name in updateValues) {
+        [LCOrbitStorage setObject:updateValues[name] forKey:name module:@"LCOrbit.module.update"];
+        NSString *key=[@"LCOrbit.module.update." stringByAppendingString:name];
+        Expect([Document(file)[@"preferences"][key] isEqual:updateValues[name]] &&
+               [LCOrbitStorage reloadWithError:nil] && [[prefs objectForKey:key] isEqual:updateValues[name]],key);
+    }
+    [prefs setObject:@{} forKey:@"LCOrbit.module.other"];
+    Expect([LCOrbitStorage lastError]!=nil,@"other modules still require numbers");
+    [prefs setObject:@{@"bad":NSData.data} forKey:@"LCOrbit.module.update.updates"];
+    Expect([LCOrbitStorage lastError]!=nil,@"nested non-JSON values rejected");
     Write(file,@{@"schemaVersion":@1,@"preferences":@{@"LCMultitaskMode":@1}});
     Expect(![LCOrbitStorage reloadWithError:nil],@"external JSON cannot import native keys");
     NSMutableData *oversized=[NSMutableData dataWithLength:1048577];
