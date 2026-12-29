@@ -328,12 +328,6 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
         }
     }
     _activePet = matched;
-    if (!matched) {
-        // Stale selection (folder deleted externally): clean preference so UI reflects reality.
-        [prefs setObject:nil forKey:@"LCFloatingMenu.petSelectedId"];
-        [prefs setObject:nil forKey:@"LCFloatingMenu.petSelectedName"];
-        [prefs synchronize];
-    }
 }
 
 - (BOOL)selectInstalledPet:(LCOrbitInstalledPet *)pet enableBeadForm:(BOOL)enableBeadForm {

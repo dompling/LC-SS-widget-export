@@ -2,7 +2,6 @@
 #import "LCOrbitSettingsViews.h"
 #import "LCOrbitStorage.h"
 #import "LCOrbitMigration.h"
-#import "LCOrbitHost.h"
 #import "LCOrbitGuestService.h"
 #import "LCOrbitMultitask.h"
 #import "LCOrbitUpdateBinding.h"
@@ -613,7 +612,7 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
     if (toggleCard) [self.stack addArrangedSubview:toggleCard];
 
     if (LCOrbitModulesEnabled() && self.bundleID.length) [self appendUpdateRows];
-    [self appendIndependentSettings];
+    if (![self.app[@"builtin"] boolValue]) [self appendIndependentSettings];
 }
 
 - (void)appendUpdateRows {
@@ -708,7 +707,8 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
 }
 
 - (void)appendIndependentSettings {
-    NSString *guestID = [LCOrbitHost guestIdentifier] ?: @"";
+    NSString *guestID = self.bundleID;
+    if (!guestID.length) return;
     BOOL override = AppDetailBool([@"LCFloatingMenu.override." stringByAppendingString:guestID], NO);
     id idleValue = AppDetailPref(kIdleAlphaKey);
     double idleAlpha = [idleValue isKindOfClass:NSNumber.class] ? [idleValue doubleValue] : 0.72;
@@ -883,7 +883,8 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
 }
 
 - (void)overrideChanged:(UISwitch *)sender {
-    NSString *guestID = [LCOrbitHost guestIdentifier] ?: @"";
+    NSString *guestID = self.bundleID;
+    if (!guestID.length) return;
     [[LCOrbitStorage preferences] setBool:sender.isOn
                                    forKey:[@"LCFloatingMenu.override." stringByAppendingString:guestID]];
     [[LCOrbitStorage preferences] synchronize];
@@ -891,7 +892,8 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
 }
 
 - (void)alphaChanged:(UISlider *)sender {
-    NSString *guestID = [LCOrbitHost guestIdentifier] ?: @"";
+    NSString *guestID = self.bundleID;
+    if (!guestID.length) return;
     UILabel *value = (UILabel *)[sender.superview viewWithTag:LCOrbitSettingsSliderValueTag];
     value.text = [NSString stringWithFormat:@"%ld%%", lround(MIN(MAX(sender.value, 0.20f), 1.0f) * 100)];
     [[LCOrbitStorage preferences] setObject:@(sender.value)
@@ -904,14 +906,16 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
 }
 
 - (void)doubleTapChanged:(UISwitch *)sender {
-    NSString *guestID = [LCOrbitHost guestIdentifier] ?: @"";
+    NSString *guestID = self.bundleID;
+    if (!guestID.length) return;
     [[LCOrbitStorage preferences] setBool:sender.isOn
                                    forKey:[@"LCFloatingMenu.doubleTap." stringByAppendingString:guestID]];
     [[LCOrbitStorage preferences] synchronize];
 }
 
 - (void)appEnabledChanged:(UISwitch *)sender {
-    NSString *guestID = [LCOrbitHost guestIdentifier] ?: @"";
+    NSString *guestID = self.bundleID;
+    if (!guestID.length) return;
     [[LCOrbitStorage preferences] setBool:sender.isOn
                                    forKey:[@"LCFloatingMenu.appEnabled." stringByAppendingString:guestID]];
     [[LCOrbitStorage preferences] synchronize];

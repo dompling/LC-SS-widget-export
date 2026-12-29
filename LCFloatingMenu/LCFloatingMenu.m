@@ -23,6 +23,7 @@
 #import "../LCOrbit/Core/LCOrbitSettingsPolicy.h"
 #import "../LCOrbit/Core/LCOrbitSettingsViews.h"
 #import "../LCOrbit/Core/LCOrbitPetSettingsVC.h"
+#import "../LCOrbit/Core/LCOrbitPetGalleryVC.h"
 #import "../LCOrbit/Core/LCOrbitPetBeadView.h"
 #import "../LCOrbit/Core/LCOrbitMigration.h"
 #import "../LCOrbit/Core/LCOrbitUpdateSettingsVC.h"
@@ -2290,10 +2291,15 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
         }];
     }
     if(!FMUpdateLifecycleObserver) {
+        LCOrbitRestorePetStorageAccess();
         __weak typeof(self) weakSelf=self;
         FMUpdateLifecycleObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             FMManager *manager=weakSelf;if(!manager) return;
             // 宿主真正进入前台才装角标宿主并跑自动检测；后台不初始化。
+            if(LCOrbitModulesEnabled() && BoolPref(@"petInBead",NO)) {
+                LCOrbitRestorePetStorageAccess();
+                [LCOrbitPetRuntime.sharedRuntime notifyParametersChanged];
+            }
             if(FMHostUI() && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) LCOrbitStartUpdateHost();
             [manager checkOrbUpdateIfNeeded];
         }];
@@ -5356,9 +5362,12 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     } else if([category isEqualToString:@"compatibility"]) {
         [self compatibilityPage:s];
     } else if([category isEqualToString:@"apps"]) {
-        // 应用管理 owns the app list only; per-app settings (收藏 / 自动画中画 /
-        // 兼容性 / 更新 / 独立设置) live on the App detail page.
+        UIControl *compat=[LCOrbitSettingsViews rowWithTitle:@"应用兼容性"
+            value:nil symbol:@"rectangle.inset.filled" badgeColor:theme.accent
+            destructive:NO showChevron:YES theme:theme target:self action:@selector(openCompatibility)];
+        [s addArrangedSubview:FMCreateGroupedCard(@[compat],58)];
         [self managePage:s];
+        if(FMHostUI()) [self perAppPage:s];
     } else {
         UIControl *runLogs=[LCOrbitSettingsViews rowWithTitle:@"微珠运行日志"
                                                         value:nil
@@ -6370,6 +6379,10 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     [self.settingsNavigation pushViewController:detail animated:YES];
 }
 
+- (void)openCompatibility {
+    FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"compatibility"];
+    [self.settingsNavigation pushViewController:detail animated:YES];
+}
 - (void)compatibilityPage:(UIStackView *)stack {
     LCOrbitSettingsTheme *theme=FMCurrentSettingsTheme();
     UIControl *diagRow=[LCOrbitSettingsViews rowWithTitle:@"Guest UIKit 诊断"
@@ -7593,10 +7606,6 @@ static BOOL sHasAttemptedAutoLaunch=NO;
 }
 - (void)openAppSwitchSettings {
     FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"appswitch"];
-    [self.navigationController pushViewController:detail animated:YES];
-}
-- (void)openCompatibility {
-    FMSettingsSectionController *detail=[[FMSettingsSectionController alloc] initWithSection:@"compatibility"];
     [self.navigationController pushViewController:detail animated:YES];
 }
 - (void)openApps {

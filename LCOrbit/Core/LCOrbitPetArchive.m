@@ -145,7 +145,10 @@ static LCOrbitInstalledPet *BuildClawdInstalledPet(NSData *jsonData, NSString *f
         if ([value isKindOfClass:NSString.class]) group = value;
     }
     if (group.length) return [[group stringByAppendingPathComponent:@"LiveContainer"] stringByAppendingPathComponent:@"Pets"];
-    // 回退：没有 app group（老版本/测试环境）时沿用旧位置。
+    return [self legacyStorageDirectory];
+}
+
++ (NSString *)legacyStorageDirectory {
     NSString *root = [LCOrbitStorage rootPath];
     if (!root.length) root = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/LCOrbit"];
     return [root stringByAppendingPathComponent:@"Pets"];
@@ -189,6 +192,7 @@ static LCOrbitInstalledPet *BuildClawdInstalledPet(NSData *jsonData, NSString *f
     NSString *def = [self defaultStorageDirectory];
     if (active.length) [set addObject:active];
     if (def.length) [set addObject:def];
+    [set addObject:[self legacyStorageDirectory]];
     return set.array;
 }
 

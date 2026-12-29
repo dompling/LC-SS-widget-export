@@ -1,7 +1,12 @@
 #import "LCOrbitPetRuntime.h"
 #import "LCOrbitSettingsPolicy.h"
 #import "LCOrbitHost.h"
+#import "LCOrbitStorage.h"
 #import <assert.h>
+
+@implementation NSUserDefaults (TestGroup)
++ (NSString *)lcAppGroupPath { return [@(getenv("LC_HOME_PATH")) stringByAppendingPathComponent:@"Group"]; }
+@end
 
 @implementation LCOrbitHost
 + (NSUserDefaults *)hostDefaults { return NSUserDefaults.standardUserDefaults; }
@@ -17,6 +22,7 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc == 2);
         NSString *root = @(argv[1]);
+        setenv("LC_HOME_PATH", argv[1], 1);
         NSString *folder = [root stringByAppendingPathComponent:@"otter"];
         NSString *assets = [folder stringByAppendingPathComponent:@"assets"];
         NSFileManager *files = NSFileManager.defaultManager;
@@ -35,6 +41,21 @@ int main(int argc, const char **argv) {
         assert(installed.count == 1);
         LCOrbitInstalledPet *pet = installed.firstObject;
         assert([pet.selectionKey isEqual:@"clawd:otter"]);
+        NSString *legacy = [LCOrbitStorage.rootPath stringByAppendingPathComponent:@"Pets"];
+        assert([LCOrbitPetStore.defaultStorageDirectory hasSuffix:@"Group/LiveContainer/Pets"]);
+        assert([files createDirectoryAtPath:legacy withIntermediateDirectories:YES attributes:nil error:NULL]);
+        NSString *oldPath = [legacy stringByAppendingPathComponent:@"otter"];
+        assert([files copyItemAtPath:folder toPath:oldPath error:NULL]);
+        [LCOrbitStorage.preferences setObject:pet.selectionKey forKey:@"LCFloatingMenu.petSelectedId"];
+        LCOrbitPetRuntime *runtime = LCOrbitPetRuntime.sharedRuntime;
+        assert([runtime.activePet.folderPath isEqual:oldPath]);
+        NSString *unavailable = [legacy stringByAppendingPathComponent:@".offline"];
+        assert([files moveItemAtPath:oldPath toPath:unavailable error:NULL]);
+        [runtime reloadActivePet];
+        assert(!runtime.activePet && [[LCOrbitStorage.preferences stringForKey:@"LCFloatingMenu.petSelectedId"] isEqual:pet.selectionKey]);
+        assert([files moveItemAtPath:unavailable toPath:oldPath error:NULL]);
+        [runtime reloadActivePet];
+        assert([runtime.activePet.selectionKey isEqual:pet.selectionKey]);
         CGImageRef preview = [LCOrbitPetRuntime copyPreviewImageForPet:pet maxPixels:64];
         assert(preview);
         CGImageRelease(preview);
