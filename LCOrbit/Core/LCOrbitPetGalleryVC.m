@@ -154,28 +154,25 @@
     [self.previews cancelAllOperations];
     self.view.backgroundColor = self.theme.background;
     for (UIView *row in self.stack.arrangedSubviews) [row removeFromSuperview];
-    NSArray *titles = @[@"Codex Pets", @"Clawd 主题", @"自定义"];
-    for (NSInteger kind = LCOrbitPetSourceCodex; kind <= LCOrbitPetSourceCustom; kind++) {
-        UIStackView *grid = [UIStackView new];
-        grid.axis = UILayoutConstraintAxisVertical;
-        grid.spacing = 10;
-        UIStackView *row = nil;
-        NSUInteger index = 0;
-        for (LCOrbitInstalledPet *pet in self.pets) {
-            NSUInteger tileIndex = index++;
-            if (pet.sourceKind != kind) continue;
-            if (!row || row.arrangedSubviews.count == 2) {
-                row = [UIStackView new];
-                row.distribution = UIStackViewDistributionFillEqually;
-                row.spacing = 10;
-                [grid addArrangedSubview:row];
-            }
-            [row addArrangedSubview:[self tileForPet:pet index:tileIndex]];
+    // 不分来源、不分组：已下载的形象在一张卡里一起排，和原型一致。
+    UIStackView *grid = [UIStackView new];
+    grid.axis = UILayoutConstraintAxisVertical;
+    grid.spacing = 10;
+    UIStackView *row = nil;
+    NSUInteger index = 0;
+    for (LCOrbitInstalledPet *pet in self.pets) {
+        NSUInteger tileIndex = index++;
+        if (!row || row.arrangedSubviews.count == 2) {
+            row = [UIStackView new];
+            row.distribution = UIStackViewDistributionFillEqually;
+            row.spacing = 10;
+            [grid addArrangedSubview:row];
         }
-        if (!row) continue;
-        if (row.arrangedSubviews.count == 1) [row addArrangedSubview:[UIView new]];
-        NSString *title = [@"已下载 · " stringByAppendingString:titles[kind]];
-        [self.stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:title card:grid theme:self.theme]];
+        [row addArrangedSubview:[self tileForPet:pet index:tileIndex]];
+    }
+    if (row.arrangedSubviews.count == 1) [row addArrangedSubview:[UIView new]];
+    if (self.pets.count) {
+        [self.stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"已下载" card:grid theme:self.theme]];
     }
     BOOL hasPets = self.pets.count > 0;
     UIControl *clear = [LCOrbitSettingsViews rowWithTitle:hasPets ? @"清理已下载" : @"暂无已下载形象"

@@ -331,6 +331,10 @@ static void SaveUpdates(NSDictionary *updates) {
         }];
     }
 
+    // Local mode: IPAs and local AltSource JSON dropped into Documents.
+    // Skips the same subtrees LCUC did (Data/Applications/plugin dirs/Tweaks).
+    [self scanLocalFilesInto:found apps:apps ignored:ignored];
+
     dispatch_group_notify(group, queue, ^{
         // Drop anything ignored or already superseded before publishing.
         NSMutableDictionary *next = [found mutableCopy];
@@ -356,6 +360,94 @@ static void SaveUpdates(NSDictionary *updates) {
         if (progress) progress(total, total, @"完成");
         if (completion) completion(@{@"total": @(total), @"updated": @(next.count)});
     });
+}
+
+
++ (void)considerLocal:(NSMutableDictionary *)found ignored:(NSDictionary *)ignored
+                  app:(NSDictionary *)local newVersion:(NSString *)newVersion
+              srcName:(NSString *)srcName srcURL:(NSString *)srcURL
+                  dl:(NSString *)download notes:(NSString *)notes {
+    NSString *bid = Str(local[@"bundleId"]);
+    if (!bid.length || !newVersion.length) return;
+    if (OrbitVMCompareVersions(newVersion, Str(local[@"version"]) ?: @"") != NSOrderedDescending) return;
+    if ([LCOrbitUpdateBinding isIgnored:bid version:newVersion]) return;
+    NSDictionary *entry = @{@"bundleId": bid, @"appName": Str(local[@"name"]) ?: bid,
+                            @"localVersion": Str(local[@"version"]) ?: @"",
+                            @"latestVersion": newVersion,
+                            @"sourceName": srcName ?: @"本地",
+                            @"sourceURL": srcURL ?: @"",
+                            @"downloadURL": download ?: @"",
+                            @"notes": notes ?: @"", @"kind": @2};
+    @synchronized (found) {
+        NSDictionary *old = found[bid];
+        if (!old) { found[bid] = entry; return; }
+        NSComparisonResult cmp = OrbitVMCompareVersions(newVersion, Str(old[@"latestVersion"]) ?: @"");
+        if (cmp == NSOrderedDescending ||
+            (cmp == NSOrderedSame && [old[@"kind"] integerValue] != 2)) found[bid] = entry;
+    }
+}
+
++ (void)scanLocalFilesInto:(NSMutableDictionary *)found apps:(NSArray *)apps ignored:(NSDictionary *)ignored {
+    NSMutableDictionary<NSString *, NSDictionary *> *byBid = [NSMutableDictionary dictionary];
+    for (NSDictionary *app in apps) {
+        NSString *bid = Str(app[@"bundleId"]);
+        NSString *cf = Str(app[@"cfBundleId"]);
+        if (bid.length) byBid[bid] = app;
+        if (cf.length && !byBid[cf]) byBid[cf] = app;
+    }
+    NSString *docs = UpdateDocs();
+    if (!docs.length) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:docs];
+    for (NSString *relative in en) {
+        if ([relative isEqual:@"Data"] || [relative isEqual:@"Applications"] ||
+            [relative hasPrefix:@"Applications/"] || [relative isEqual:@"Tweaks"] ||
+            [relative hasPrefix:@"Tweaks/"] || [relative hasPrefix:@"LCOrbit/"] ||
+            [relative hasPrefix:@"LCUpdateChecker/"] || [relative hasPrefix:@"LCUCDownloads/"]) {
+            [en skipDescendants];
+            continue;
+        }
+        NSString *ext = relative.pathExtension.lowercaseString;
+        if ([ext isEqual:@"app"]) { [en skipDescendants]; continue; }
+        if (![ext isEqual:@"ipa"] && ![ext isEqual:@"tipa"] && ![ext isEqual:@"json"]) continue;
+        NSString *full = [docs stringByAppendingPathComponent:relative];
+        if ([ext isEqual:@"ipa"] || [ext isEqual:@"tipa"]) {
+            NSDictionary *info = [self ipaInfoAtPath:full];
+            NSString *bid = Str(info[@"CFBundleIdentifier"]);
+            NSString *ver = Str(info[@"CFBundleShortVersionString"]) ?: Str(info[@"CFBundleVersion"]);
+            NSDictionary *local = bid ? byBid[bid] : nil;
+            if (local && ver.length) {
+                NSString *fn = relative.lastPathComponent.stringByDeletingPathExtension;
+                NSString *notes = [NSString stringWithFormat:@"本地文件 %@ 里有更新版本。", relative.lastPathComponent];
+                [self considerLocal:found ignored:ignored app:local newVersion:ver
+                            srcName:@"本地 IPA" srcURL:full dl:full notes:notes];
+            }
+        } else {
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
+            unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+            if (!size || size > 5 * 1024 * 1024) continue;
+            NSData *data = [NSData dataWithContentsOfFile:full];
+            if (!data) continue;
+            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+            if (![json isKindOfClass:NSDictionary.class] || ![json[@"apps"] isKindOfClass:NSArray.class]) continue;
+            NSString *srcName = Str(json[@"name"]) ?: relative.lastPathComponent;
+            for (NSDictionary *entry in json[@"apps"]) {
+                if (![entry isKindOfClass:NSDictionary.class]) continue;
+                NSString *bid = Str(entry[@"bundleIdentifier"]);
+                NSDictionary *local = bid ? byBid[bid] : nil;
+                if (!local) continue;
+                NSDictionary *latest = [self latestVersionEntry:Arr(entry[@"versions"]) app:entry];
+                NSString *ver = Str(latest[@"version"]) ?: Str(entry[@"version"]);
+                NSString *dl = Str(latest[@"downloadURL"]) ?: Str(entry[@"downloadURL"]) ?: full;
+                NSString *notes = Str(latest[@"localizedDescription"]) ?: Str(entry[@"localizedDescription"]) ?: @"";
+                if (ver.length) {
+                    [self considerLocal:found ignored:ignored app:local newVersion:ver
+                                srcName:[@"本地源 " stringByAppendingString:srcName] srcURL:full
+                                    dl:dl notes:notes];
+                }
+            }
+        }
+    }
 }
 
 + (NSArray<NSURL *> *)sourceURLs {
