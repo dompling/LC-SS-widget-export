@@ -49,7 +49,7 @@ sh "$ROOT/LCOrbit/Tests/run-pet-tests.sh"
 mkdir -p "$(dirname "$OUT")"
 xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -fobjc-arc -O2 \
     -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore \
-    -framework ImageIO -framework UniformTypeIdentifiers -lcompression \
+    -framework ImageIO -framework UniformTypeIdentifiers -lcompression -lz \
     -framework CoreGraphics -framework Security -install_name '@rpath/LCFloatingMenu.dylib' \
     "$ROOT/LCOrbit/Core/LCOrbitCore.m" \
     "$ROOT/LCOrbit/Core/LCOrbitHost.m" \
@@ -87,7 +87,18 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitPetStoreVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitPetGalleryVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateSettingsVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateEngine.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateInstall.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateBadge.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateBinding.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateInstallDownload.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateQueue.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupCenterVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupEngine.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupSource.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupRestore.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupWebDAV.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupZip.m" \
     "$ROOT/LCFloatingMenu/LCFloatingMenu.m" \
     -o "$OUT"
 file "$OUT"

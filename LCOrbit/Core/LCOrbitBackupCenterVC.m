@@ -1,4 +1,6 @@
 #import "LCOrbitBackupCenterVC.h"
+#import "LCOrbitBackupEngine.h"
+#import "LCOrbitBackupSource.h"
 #import "LCOrbitSettingsPolicy.h"
 #import "LCOrbitStorage.h"
 
@@ -55,21 +57,78 @@ static NSString *const kBackupWebDAVURLKey    = @"LCFloatingMenu.backupWebDAVURL
     return ([val isKindOfClass:NSString.class] && [(NSString *)val length]) ? @"已配置" : @"未配置";
 }
 
-- (void)showPendingAction:(NSString *)title {
+- (void)showMessage:(NSString *)title message:(NSString *)message {
     if (self.presentedViewController) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:@"全量备份模块将在后续分片接入。"
+                                                                   message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)tapBackupNow { [self showPendingAction:@"立即备份"]; }
-- (void)tapRecentSnapshot { [self showPendingAction:@"最近快照"]; }
-- (void)tapVerifyBackup { [self showPendingAction:@"校验备份"]; }
-- (void)tapRestoreBackup { [self showPendingAction:@"恢复备份"]; }
-- (void)tapWebDAV { [self showPendingAction:@"WebDAV"]; }
-- (void)tapSideloadBackup { [self showPendingAction:@"侧载信息备份"]; }
+- (void)tapBackupNow {
+    NSError *folderError = nil;
+    NSURL *folder = [LCOrbitBackupSource openFolder:&folderError];
+    if (!folder) { [self showMessage:@"立即备份" message:folderError.localizedDescription ?: @"请先选择备份文件夹"]; return; }
+    NSURL *archive = [LCOrbitBackupSource newArchiveInFolder:folder];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSDictionary *result = [LCOrbitBackupEngine createArchiveAtURL:archive
+                                                                 roots:[LCOrbitBackupEngine roots]
+                                                              progress:nil error:&error];
+        [LCOrbitBackupSource closeFolder:folder];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!result) [weakSelf showMessage:@"立即备份" message:error.localizedDescription ?: @"备份失败"];
+            else [weakSelf showMessage:@"备份完成" message:[NSString stringWithFormat:@"%lu 个文件 · %.1f MB",
+                (unsigned long)[result[@"files"] unsignedIntegerValue], [result[@"bytes"] unsignedLongLongValue] / 1048576.0]];
+            [weakSelf rebuild];
+        });
+    });
+}
+- (void)tapRecentSnapshot {
+    NSError *folderError = nil;
+    NSURL *folder = [LCOrbitBackupSource openFolder:&folderError];
+    if (!folder) { [self showMessage:@"最近快照" message:folderError.localizedDescription ?: @"请先选择备份文件夹"]; return; }
+    NSArray<NSURL *> *snapshots = [LCOrbitBackupSource snapshotsInFolder:folder error:&folderError];
+    [LCOrbitBackupSource closeFolder:folder];
+    if (!snapshots.count) { [self showMessage:@"最近快照" message:@"还没有备份"]; return; }
+    [self showMessage:@"最近快照" message:snapshots.firstObject.lastPathComponent];
+}
+- (void)tapVerifyBackup {
+    NSError *folderError = nil;
+    NSURL *folder = [LCOrbitBackupSource openFolder:&folderError];
+    if (!folder) { [self showMessage:@"校验备份" message:folderError.localizedDescription ?: @"请先选择备份文件夹"]; return; }
+    NSArray<NSURL *> *snapshots = [LCOrbitBackupSource snapshotsInFolder:folder error:&folderError];
+    [LCOrbitBackupSource closeFolder:folder];
+    if (!snapshots.count) { [self showMessage:@"校验备份" message:@"还没有备份"]; return; }
+    NSURL *latest = snapshots.firstObject;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSDictionary *result = [LCOrbitBackupEngine verifyArchiveAtURL:latest error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!result) [weakSelf showMessage:@"校验备份" message:error.localizedDescription ?: @"校验失败"];
+            else [weakSelf showMessage:@"校验通过" message:[NSString stringWithFormat:@"%lu 个文件",
+                (unsigned long)[result[@"files"] unsignedIntegerValue]]];
+        });
+    });
+}
+- (void)tapRestoreBackup {
+    NSError *folderError = nil;
+    NSURL *folder = [LCOrbitBackupSource openFolder:&folderError];
+    if (!folder) { [self showMessage:@"恢复备份" message:folderError.localizedDescription ?: @"请先选择备份文件夹"]; return; }
+    NSArray<NSURL *> *snapshots = [LCOrbitBackupSource snapshotsInFolder:folder error:&folderError];
+    [LCOrbitBackupSource closeFolder:folder];
+    if (!snapshots.count) { [self showMessage:@"恢复备份" message:@"还没有备份"]; return; }
+    NSError *error = nil;
+    NSDictionary *catalog = [LCOrbitBackupEngine restoreCatalogAtURL:snapshots.firstObject error:&error];
+    if (!catalog) { [self showMessage:@"恢复备份" message:error.localizedDescription ?: @"无法读取备份"]; return; }
+    NSUInteger groups = ((NSDictionary *)catalog[@"paths"]).count;
+    [self showMessage:@"恢复备份" message:[NSString stringWithFormat:@"可恢复 %lu 组", (unsigned long)groups]];
+}
+- (void)tapWebDAV { [self showMessage:@"WebDAV" message:@"WebDAV 尚未接入"]; }
+- (void)tapSideloadBackup { [self showMessage:@"侧载信息备份" message:@"侧载信息备份尚未接入"]; }
 
 - (void)pickBackupLocation {
     NSInteger current = [self backupLocation];

@@ -1,5 +1,6 @@
 #import "LCOrbitUpdateSettingsVC.h"
 #import "LCOrbitSettingsPolicy.h"
+#import "LCOrbitUpdateEngine.h"
 #import "LCOrbitStorage.h"
 
 static NSString *const kAutoCheckUpdateKey = @"LCFloatingMenu.autoCheckUpdate";
@@ -16,6 +17,7 @@ static NSString *const kUpdateScopeKey     = @"LCFloatingMenu.updateCheckScope";
 @property(nonatomic,copy) NSArray<NSDictionary<NSString *, NSString *> *> *rows;
 @property(nonatomic,strong) LCOrbitSettingsTheme *theme;
 @property(nonatomic,strong) UIStackView *stack;
+@property(nonatomic,copy) NSString *lastCheckSummary;
 @end
 
 @implementation LCOrbitUpdateListPlaceholderVC
@@ -77,6 +79,7 @@ static NSString *const kUpdateScopeKey     = @"LCFloatingMenu.updateCheckScope";
 @property(nonatomic,strong) LCOrbitSettingsTheme *theme;
 @property(nonatomic,strong) UIScrollView *scroll;
 @property(nonatomic,strong) UIStackView *stack;
+@property(nonatomic,copy) NSString *lastCheckSummary;
 @end
 
 @implementation LCOrbitUpdateSettingsVC
@@ -130,8 +133,37 @@ static NSString *const kUpdateScopeKey     = @"LCFloatingMenu.updateCheckScope";
 
 - (void)triggerImmediateCheck {
     if (self.presentedViewController) return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"立即检测"
-                                                                   message:@"应用更新检测引擎将在后续分片接入。"
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *progress = [UIAlertController alertControllerWithTitle:@"立即检测"
+                                                                     message:@"正在检测…"
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:progress animated:YES completion:^{
+        __block int64_t done = 0, total = 0;
+        __block NSString *stage = @"扫描已安装 App…";
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:^(NSInteger d, NSInteger t, NSString *s) {
+                done = d; total = t; stage = s ?: stage;
+            } completion:^(NSDictionary *summary) {
+                dispatch_semaphore_signal(sem);
+            }];
+            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [progress dismissViewControllerAnimated:YES completion:^{
+                    weakSelf.lastCheckSummary = [NSString stringWithFormat:@"%ld 个应用，%ld 个有更新",
+                        (long)total, (long)[LCOrbitUpdateEngine updates].count];
+                    [weakSelf showMessage:@"检测完成" message:weakSelf.lastCheckSummary];
+                    [weakSelf rebuild];
+                }];
+            });
+        });
+    }];
+}
+
+- (void)showMessage:(NSString *)title message:(NSString *)message {
+    if (self.presentedViewController) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
