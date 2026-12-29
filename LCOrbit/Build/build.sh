@@ -99,6 +99,7 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitBackupCenterVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupEngine.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupSource.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupCheckpoint.m" \
     "$ROOT/LCOrbit/Core/LCOrbitSideloadBackup.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupRestore.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupWebDAV.m" \

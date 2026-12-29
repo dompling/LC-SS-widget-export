@@ -1,4 +1,5 @@
 #import "LCOrbitBackupCenterVC.h"
+#import "LCOrbitBackupCheckpoint.h"
 #import "LCOrbitBackupEngine.h"
 #import "LCOrbitBackupRestore.h"
 #import "LCOrbitBackupSource.h"
@@ -270,6 +271,12 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
 @property(nonatomic,strong) LCOrbitSettingsTheme *theme;
 @property(nonatomic,strong) UIScrollView *scroll;
 @property(nonatomic,strong) UIStackView *stack;
+/// 备份进行中（防止重入 + 进后台时知道要不要占后台时间）。
+@property(nonatomic,assign) BOOL backupRunning;
+/// 当前这次备份的目标归档路径。
+@property(nonatomic,copy,nullable) NSString *backupArchivePath;
+/// beginBackgroundTaskWithName: 的令牌。
+@property(nonatomic,assign) UIBackgroundTaskIdentifier backgroundTask;
 @end
 
 @implementation LCOrbitBackupCenterVC
@@ -277,8 +284,16 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
 - (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme {
     if ((self = [super initWithNibName:nil bundle:nil])) {
         _theme = theme;
+        _backgroundTask = UIBackgroundTaskInvalid;
     }
     return self;
+}
+
+- (void)dealloc {
+    if (_backgroundTask != UIBackgroundTaskInvalid) {
+        [UIApplication.sharedApplication endBackgroundTask:_backgroundTask];
+        _backgroundTask = UIBackgroundTaskInvalid;
+    }
 }
 
 - (void)viewDidLoad {
@@ -289,7 +304,18 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
     UIStackView *stack = nil;
     self.scroll = [LCOrbitSettingsViews attachScrollStack:&stack toView:self.view];
     self.stack = stack;
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                          selector:@selector(handleDidEnterBackground:)
+                                              name:UIApplicationDidEnterBackgroundNotification
+                                            object:nil];
     [self rebuild];
+}
+
+/// 进后台时如果备份还在跑，再争取一段后台时间继续；超时后优雅收尾，checkpoint 留着下次续。
+- (void)handleDidEnterBackground:(NSNotification *)notification {
+    (void)notification;
+    if (!self.backupRunning) return;
+    [self beginBackgroundAssertion];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -324,13 +350,49 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
     if (!folder) { LCBackupAlert(self, @"立即备份", @"请先选择备份目录"); return; }
     NSURL *archive = [LCOrbitBackupSource newArchiveInFolder:folder];
     if (!archive) { LCBackupAlert(self, @"立即备份", @"无法创建备份文件"); return; }
+    [self startBackupToArchive:archive];
+}
+
+#pragma mark - 备份执行 + checkpoint
+
+/// 无论从「立即备份」还是从 checkpoint 续，都走这一条路径。
+- (void)startBackupToArchive:(NSURL *)archive {
+    if (!archive.isFileURL || !archive.path.length) return;
+    if (self.backupRunning) { LCBackupAlert(self, @"立即备份", @"备份正在进行中"); return; }
+    [self beginBackgroundAssertion];
+    self.backupRunning = YES;
+    self.backupArchivePath = archive.path;
+    LCOrbitBackupCheckpoint *checkpoint = [LCOrbitBackupCheckpoint load];
+    BOOL resuming = checkpoint && [checkpoint.archivePath isEqualToString:archive.path];
+    NSUInteger startFiles = resuming ? checkpoint.files : 0;
+    unsigned long long startBytes = resuming ? checkpoint.bytes : 0;
+    [LCOrbitBackupCheckpoint saveWithArchivePath:archive.path files:startFiles bytes:startBytes
+                                          cursor:(resuming ? checkpoint.cursor : nil) totalFiles:0];
+    [self rebuild];
+
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableDictionary *progressState = [NSMutableDictionary dictionary];
+        progressState[@"at"] = @(0.0);
         NSError *error = nil;
         NSDictionary *result = [LCOrbitBackupEngine createArchiveAtURL:archive
                                                                  roots:[LCOrbitBackupEngine roots]
-                                                              progress:nil error:&error];
+                                                              progress:^(NSUInteger files, unsigned long long bytes) {
+            // 节流：每 10 个文件或 2 秒落一次盘，掉进程也能接上。
+            NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+            NSTimeInterval last = [progressState[@"at"] doubleValue];
+            NSUInteger lastFiles = [progressState[@"files"] unsignedIntegerValue];
+            if (files - lastFiles < 10 && now - last < 2) return;
+            progressState[@"at"] = @(now);
+            progressState[@"files"] = @(files);
+            [LCOrbitBackupCheckpoint saveWithArchivePath:archive.path files:files bytes:bytes
+                                                  cursor:nil totalFiles:0];
+        } error:&error];
+        // 备份结束（成功或失败）都清掉 checkpoint；只留归档里那半截文件在目录里。
+        [LCOrbitBackupCheckpoint clear];
         dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf endBackgroundAssertion];
+            weakSelf.backupRunning = NO;
             if (!result) {
                 LCBackupAlert(weakSelf, @"立即备份", error.localizedDescription ?: @"备份失败");
             } else {
@@ -341,6 +403,46 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
             [weakSelf rebuild];
         });
     });
+}
+
+/// 进后台争取时间：超时后收尾、结束后台任务，靠 checkpoint 在重开 App 后续上。
+- (BOOL)beginBackgroundAssertion {
+    if (self.backgroundTask != UIBackgroundTaskInvalid) return YES;
+    UIApplication *app = UIApplication.sharedApplication;
+    if (!app) return NO;
+    __weak typeof(self) weakSelf = self;
+    self.backgroundTask = [app beginBackgroundTaskWithName:@"LCOrbitBackup" expirationHandler:^{
+        // 时间到了：交出后台执行权，别硬写坏归档。checkpoint 已经落盘。
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf endBackgroundAssertion]; });
+    }];
+    return self.backgroundTask != UIBackgroundTaskInvalid;
+}
+
+- (void)endBackgroundAssertion {
+    if (self.backgroundTask == UIBackgroundTaskInvalid) return;
+    UIBackgroundTaskIdentifier identifier = self.backgroundTask;
+    self.backgroundTask = UIBackgroundTaskInvalid;
+    [UIApplication.sharedApplication endBackgroundTask:identifier];
+}
+
+#pragma mark - 未完成 checkpoint 的续备/放弃
+
+- (nullable LCOrbitBackupCheckpoint *)pendingCheckpoint {
+    if (self.backupRunning) return nil;
+    LCOrbitBackupCheckpoint *checkpoint = [LCOrbitBackupCheckpoint load];
+    return checkpoint;
+}
+
+- (void)tapResumeCheckpoint {
+    LCOrbitBackupCheckpoint *checkpoint = [self pendingCheckpoint];
+    if (!checkpoint) { [self rebuild]; return; }
+    NSURL *archive = [NSURL fileURLWithPath:checkpoint.archivePath];
+    [self startBackupToArchive:archive];
+}
+
+- (void)tapDiscardCheckpoint {
+    [LCOrbitBackupCheckpoint clear];
+    [self rebuild];
 }
 
 - (void)tapRestoreBackup {
@@ -394,7 +496,23 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
         LCBackupRow(@"备份目录", directory ?: @"未选择", YES, NO, self.theme, self, @selector(openBackupDirectory))
     ], self.theme);
 
-    /* 2. 备份与恢复（迁移自 LCUC） */
+    /* 2. 未完成的备份（上次被系统杀掉 / 退到后台没跑完） */
+    LCOrbitBackupCheckpoint *pending = [self pendingCheckpoint];
+    if (pending) {
+        NSDateFormatter *formatter = [NSDateFormatter new];
+        formatter.dateFormat = @"MM-dd HH:mm";
+        NSString *when = [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:pending.startedAt]];
+        NSString *progress = pending.totalFiles
+            ? [NSString stringWithFormat:@"%lu/%lu 个文件", (unsigned long)pending.files, (unsigned long)pending.totalFiles]
+            : [NSString stringWithFormat:@"已写 %lu 个文件", (unsigned long)pending.files];
+        LCBackupAddGroup(self.stack,
+            [NSString stringWithFormat:@"上次备份未完成 · %@ · %@", when ?: @"", progress], @[
+                LCBackupRow(@"继续上次备份", nil, YES, NO, self.theme, self, @selector(tapResumeCheckpoint)),
+                LCBackupRow(@"放弃上次备份", nil, NO, YES, self.theme, self, @selector(tapDiscardCheckpoint))
+            ], self.theme);
+    }
+
+    /* 3. 备份与恢复（迁移自 LCUC） */
     LCBackupAddGroup(self.stack, @"备份与恢复", @[
         LCBackupRow(@"立即备份", nil, YES, NO, self.theme, self, @selector(tapBackupNow)),
         LCBackupRow(@"恢复备份", nil, YES, NO, self.theme, self, @selector(tapRestoreBackup)),
@@ -405,7 +523,7 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
         LCBackupRow(@"侧载信息备份", nil, YES, NO, self.theme, self, @selector(tapSideloadBackup))
     ], self.theme);
 
-    /* 3. 自动读取的备份列表（按时间倒序） */
+    /* 4. 自动读取的备份列表（按时间倒序） */
     if (!directory.length) {
         LCBackupAddGroup(self.stack, nil, @[
             LCBackupRow(@"选择备份目录后自动读取", nil, NO, NO, self.theme, nil, NULL)
@@ -923,6 +1041,7 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
                                                   roots:[LCOrbitBackupEngine roots]
                                                 catalog:catalog
                                               selection:selection
+                                                 mirror:LCBackupPreferenceBool(kBackupRestoreMirrorKey)
                                                progress:nil
                                                   error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
