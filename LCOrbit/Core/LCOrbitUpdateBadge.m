@@ -170,9 +170,77 @@ static void UpdateToolbar(UINavigationBar *bar) {
     RefreshQueueButton();
 }
 
+/// 图标上的更新进度蒙版（仿 LCUpdateChecker 的 LCUCIconMask）：
+/// 半透明黑底 + 环形进度圈（下载中）+ 转圈（安装中/未知进度）+ 文字。
+@interface LCOrbitIconMask : UIView
+@property(nonatomic,strong) LCOrbitUpdateProgress *state;
+@property(nonatomic,strong) UILabel *caption;
+@property(nonatomic,strong) CAShapeLayer *ring;
+@property(nonatomic,strong) UIActivityIndicatorView *spinner;
+- (void)render;
+@end
+@implementation LCOrbitIconMask
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor colorWithWhite:0.18 alpha:0.68];
+        _caption = [UILabel new];
+        _caption.textColor = UIColor.whiteColor;
+        _caption.font = [UIFont boldSystemFontOfSize:11];
+        _caption.textAlignment = NSTextAlignmentCenter;
+        _caption.adjustsFontSizeToFitWidth = YES;
+        [self addSubview:_caption];
+        _ring = [CAShapeLayer layer];
+        _ring.fillColor = nil;
+        _ring.strokeColor = UIColor.whiteColor.CGColor;
+        _ring.lineWidth = 3;
+        [self.layer addSublayer:_ring];
+        _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _spinner.color = UIColor.whiteColor;
+        [self addSubview:_spinner];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = self.bounds.size.width, height = self.bounds.size.height;
+    CGPoint center = CGPointMake(width / 2, height * 0.36);
+    self.spinner.center = center;
+    self.ring.path = [UIBezierPath bezierPathWithArcCenter:center radius:height * 0.21
+                                                  startAngle:-M_PI_2 endAngle:3 * M_PI_2 clockwise:YES].CGPath;
+    BOOL centered = self.state.stage == LCOrbitUpdateWaiting || self.state.stage == LCOrbitUpdateReady;
+    self.caption.frame = CGRectMake(2, centered ? (height - 16) / 2 : height * 0.60, width - 4, 16);
+}
+- (void)render {
+    if (!self.state.showsMask) {
+        if (self.state.clearBadge) {
+            [UIView animateWithDuration:0.25 animations:^{ self.alpha = 0; } completion:^(BOOL finished) {
+                [self removeFromSuperview];
+            }];
+        } else {
+            [self removeFromSuperview];
+        }
+        return;
+    }
+    BOOL downloading = self.state.stage == LCOrbitUpdateDownloading;
+    self.ring.hidden = !downloading || self.state.fraction < 0;
+    if (self.state.stage == LCOrbitUpdateInstalling || (downloading && self.state.fraction < 0))
+        [self.spinner startAnimating];
+    else
+        [self.spinner stopAnimating];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.ring.strokeEnd = MAX(0, self.state.fraction);
+    [CATransaction commit];
+    self.caption.text = self.state.caption;
+    [self setNeedsLayout];
+}
+@end
+
 @interface LCOrbitUpdateBadge : UIButton
 @property(nonatomic,copy) NSString *bundleID;
-@property(nonatomic,strong) UIView *maskOverlay;
+@property(nonatomic,strong) LCOrbitIconMask *maskOverlay;
 @end
 
 @implementation LCOrbitUpdateBadge
@@ -221,12 +289,7 @@ static void UpdateIcon(UIView *host) {
         badge.titleLabel.font = [UIFont boldSystemFontOfSize:11];
         badge.titleLabel.adjustsFontSizeToFitWidth = YES;
         badge.backgroundColor = UIColor.systemRedColor;
-        UILabel *mask = [UILabel new];
-        mask.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.62];
-        mask.textColor = UIColor.whiteColor;
-        mask.font = [UIFont boldSystemFontOfSize:12];
-        mask.textAlignment = NSTextAlignmentCenter;
-        mask.adjustsFontSizeToFitWidth = YES;
+        LCOrbitIconMask *mask = [LCOrbitIconMask new];
         mask.clipsToBounds = YES;
         mask.layer.zPosition = 99;
         badge.maskOverlay = mask;
@@ -235,11 +298,12 @@ static void UpdateIcon(UIView *host) {
     CGRect rect = [icon convertRect:icon.bounds toView:host];
     badge.bundleID = bundle;
     badge.hidden = progress.showsMask;
-    UILabel *mask = (UILabel *)badge.maskOverlay;
+    LCOrbitIconMask *mask = badge.maskOverlay;
+    mask.state = progress;
     mask.hidden = !progress.showsMask;
     mask.frame = rect;
     mask.layer.cornerRadius = icon.layer.cornerRadius;
-    mask.text = progress.caption;
+    [mask render];
     NSString *version = OrbitBadgeVersion(update[@"latestVersion"]);
     NSString *title = versionStyle ? version : nil;
     [badge setTitle:title forState:UIControlStateNormal];

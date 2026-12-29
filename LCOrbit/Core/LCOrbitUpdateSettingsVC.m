@@ -13,6 +13,7 @@ static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
 // 与 LCOrbitUpdateNotify.m 读的是同一个键，开关一处改、通知那边立刻生效。
 static NSString *const kNotifyUpdateEnabledKey = @"LCFloatingMenu.updateNotifyEnabled";
 static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourcesEnabled";
+static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle";
 
 @interface LCOrbitUpdateListPlaceholderVC : UIViewController <LCOrbitThemedPage>
 - (instancetype)initWithTitle:(NSString *)title
@@ -269,6 +270,25 @@ static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourc
     }];
 }
 
+- (NSInteger)badgeStyle {
+    id val = [[LCOrbitStorage preferences] objectForKey:kUpdateBadgeStyleKey];
+    return [val respondsToSelector:@selector(integerValue)] ? MAX(0, MIN(1, [val integerValue])) : 0;
+}
+
+- (void)pickBadgeStyle {
+    __weak typeof(self) weakSelf = self;
+    [LCOrbitValuePickerSheet presentFrom:self
+                                   title:@"角标样式"
+                                 options:@[@"红点", @"版本号"]
+                           selectedIndex:[self badgeStyle]
+                                   theme:self.theme
+                                onSelect:^(NSInteger index) {
+        [[LCOrbitStorage preferences] setInteger:index forKey:kUpdateBadgeStyleKey];
+        [[LCOrbitStorage preferences] synchronize];
+        [weakSelf rebuild];
+    }];
+}
+
 - (void)pickScope {
     NSInteger currentScope = [self checkScope];
     __weak typeof(self) weakSelf = self;
@@ -489,8 +509,17 @@ static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourc
                                                        theme:self.theme
                                                       target:self
                                                       action:@selector(pickScope)];
+    UIControl *badgeStyleRow = [LCOrbitSettingsViews rowWithTitle:@"角标样式"
+                                                             value:([self badgeStyle] == 1 ? @"版本号" : @"红点")
+                                                            symbol:nil
+                                                        badgeColor:nil
+                                                       destructive:NO
+                                                       showChevron:YES
+                                                             theme:self.theme
+                                                            target:self
+                                                            action:@selector(pickBadgeStyle)];
     UIView *mainCard = [LCOrbitSettingsViews groupedCardWithRows:@[
-        autoSwitch, checkNowRow, intervalRow, scopeRow
+        autoSwitch, checkNowRow, intervalRow, scopeRow, badgeStyleRow
     ] indent:16 theme:self.theme];
     if (mainCard) [self.stack addArrangedSubview:mainCard];
 
