@@ -17,6 +17,7 @@ parser.add_argument('--source-root', type=Path, default=Path(__file__).resolve()
 parser.add_argument('--device', default=os.environ.get('ORBIT_SIMULATOR_DEVICE'))
 parser.add_argument('--output-dir', type=Path)
 focus = parser.add_mutually_exclusive_group()
+focus.add_argument('--update-only', action='store_true', help='Run update toolbar and local IPA handoff regressions')
 focus.add_argument('--performance-only', action='store_true', help='Run drawer input/read-budget regressions only')
 focus.add_argument('--water-popup-only', action='store_true', help='Run water-only slide and capsule/input regressions')
 focus.add_argument('--droplet-drag-only', action='store_true', help='Run droplet tracking, fast-pull and water-popup regressions')
@@ -50,8 +51,9 @@ if device['state'] != 'Booted':
 command('xcrun', 'simctl', 'bootstatus', udid, '-b', stdout=subprocess.DEVNULL)
 sdk = capture('xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path')
 arch = capture('uname', '-m')
-core_names = ['LCOrbitCore', 'LCOrbitHost', 'LCOrbitGuestService', 'LCOrbitMultitask', 'LCOrbitAutomaticPiP', 'LCOrbitMultitaskUI', 'LCOrbitHostSettings', 'LCOrbitEventBus', 'LCOrbitOverlayManager', 'LCOrbitStorage', 'LCOrbitGitHub', 'LCOrbitUpdateRelease', 'LCOrbitPluginUpdater', 'LCOrbitLog', 'LCOrbitTweakAudit', 'LCOrbitTweakSync', 'LCOrbitTweakCenter', 'LCOrbitTweakCenterViews', 'LCOrbitSharedTweaksViewController', 'LCOrbitLogViewer']
-core_names.extend(['LCOrbitTaskSwitcher', 'LCOrbitGuestUIKitDiagnostics', 'LCOrbitSettingsPolicy', 'LCOrbitSettingsViews', 'LCOrbitValuePickerSheet', 'LCOrbitPetSettingsVC', 'LCOrbitUpdateSettingsVC', 'LCOrbitBackupCenterVC'])
+core_names = [Path(line.split('/LCOrbit/Core/')[1].split('"')[0]).stem
+              for line in (root / 'LCOrbit/Build/build.sh').read_text().splitlines()
+              if '/LCOrbit/Core/' in line and '.m"' in line]
 bundle_id = 'local.orbit.DrawerRegression'
 with tempfile.TemporaryDirectory(prefix='orbit-drawer-uikit-') as temporary:
     # Freeze unmodified production files so concurrent edits cannot change the
@@ -65,7 +67,8 @@ with tempfile.TemporaryDirectory(prefix='orbit-drawer-uikit-') as temporary:
     app = Path(temporary) / 'DrawerRegression.app'
     app.mkdir()
     build = ['xcrun', 'clang', '-target', f'{arch}-apple-ios16.0-simulator', '-isysroot', sdk, '-fobjc-arc', '-O0', '-g', '-I', str(build_root)]
-    for framework in ['UIKit', 'Foundation', 'QuartzCore', 'CoreGraphics', 'Security']:
+    build.extend(['-lz', '-lcompression'])
+    for framework in ['UIKit', 'Foundation', 'QuartzCore', 'CoreGraphics', 'Security', 'ImageIO', 'UniformTypeIdentifiers', 'UserNotifications']:
         build.extend(['-framework', framework])
     build.extend(str(build_root / 'LCOrbit/Core' / f'{name}.m') for name in core_names)
     build.extend([str(build_root / 'LCFloatingMenu/LCFloatingMenu.m'), str(Path(__file__).parent / 'UIKitDrawer/main.m'), '-o', str(app / 'DrawerRegression')])
@@ -82,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='orbit-drawer-uikit-') as temporary:
     subprocess.run([*simctl, 'uninstall', udid, bundle_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     command('xcrun', 'simctl', 'install', udid, app)
     container = Path(capture('xcrun', 'simctl', 'get_app_container', udid, bundle_id, 'data'))
-    command('xcrun', 'simctl', 'launch', udid, bundle_id, *(['--droplet-drag-only'] if args.droplet_drag_only else ['--water-popup-only'] if args.water_popup_only else ['--drawer-performance'] if args.performance_only else []))
+    command('xcrun', 'simctl', 'launch', udid, bundle_id, *(['--update-only'] if args.update_only else ['--droplet-drag-only'] if args.droplet_drag_only else ['--water-popup-only'] if args.water_popup_only else ['--drawer-performance'] if args.performance_only else []))
     report = container / 'Documents/DrawerEvidence/result.json'
     deadline = time.monotonic() + 45
     while not report.exists() and time.monotonic() < deadline:

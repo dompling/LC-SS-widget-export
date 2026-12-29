@@ -4,6 +4,10 @@
 #import <float.h>
 #import "LCOrbit/Core/LCOrbitCore.h"
 #import "LCOrbit/Core/LCOrbitStorage.h"
+#import "LCOrbit/Core/LCOrbitUpdateBadge.h"
+#import "LCOrbit/Core/LCOrbitUpdateEngine.h"
+#import "LCOrbit/Core/LCOrbitUpdateInstall.h"
+#import "LCOrbit/Core/LCOrbitBackupZip.h"
 #import "LCOrbit/Core/LCOrbitGuestService.h"
 #import "LCOrbit/Core/LCOrbitMultitask.h"
 #import "LCOrbit/Core/LCOrbitTaskSwitcher.h"
@@ -2011,6 +2015,108 @@ static void RunTests(void) {
         NSLog(@"DRAWER_TESTS_DONE failures=%lu",(unsigned long)failures);
     });
 }
+static void RunUpdateIntegration(UIView *view) {
+    LCOrbitPreferences *preferences = LCOrbitStorage.preferences;
+    [preferences setBool:NO forKey:@"LCFloatingMenu.builtinSourcesEnabled"];
+    [preferences setBool:NO forKey:@"LCFloatingMenu.updateNotifyEnabled"];
+    [preferences setInteger:0 forKey:@"LCFloatingMenu.updateCheckScope"];
+    NSString *documents = EvidencePath.stringByDeletingLastPathComponent;
+    NSString *folder = [documents stringByAppendingPathComponent:@"Applications/Example.app"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSDictionary *original = @{@"CFBundleIdentifier":@"test.orbit", @"CFBundleVersion":@"1"};
+    NSDictionary *package = @{@"CFBundleIdentifier":@"test.orbit", @"CFBundleVersion":@"2"};
+    [original writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+    LCOrbitBackupZipWriter *writer = [[LCOrbitBackupZipWriter alloc] initWithPath:[documents stringByAppendingPathComponent:@"Example.ipa"]];
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:package format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+    Check(@"local-package", [writer addData:data name:@"Payload/Example.app/Info.plist" mode:0600] && [writer finish], nil);
+    UINavigationBar *bar = [[UINavigationBar alloc] initWithFrame:CGRectMake(0, 50, 390, 50)];
+    UINavigationItem *item = [[UINavigationItem alloc] initWithTitle:NSLocalizedString(@"lc.appList.myApps",nil)];
+    UIBarButtonItem *host = [[UIBarButtonItem alloc] initWithTitle:@"Host" style:UIBarButtonItemStylePlain target:nil action:NULL];
+    UIBarButtonItemGroup *group = [host creatingFixedGroup];
+    item.trailingItemGroups = @[group];
+    bar.items = @[item];
+    [view addSubview:bar];
+    LCOrbitStartUpdateHost();
+    LCOrbitStartUpdateHost();
+    Check(@"single-host-group-preserved", item.trailingItemGroups.count == 2 && [item.trailingItemGroups containsObject:group], nil);
+    UIButton *button = (UIButton *)item.trailingItemGroups.firstObject.barButtonItems.firstObject.customView;
+    Check(@"empty-queue-check-enabled", button.enabled && [button.accessibilityLabel isEqual:@"立即检测"], nil);
+    __block NSUInteger requests = 0;
+    __block NSString *scenario = @"busy";
+    __block NSMutableDictionary *cancelledTicket = nil;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id observer = [center addObserverForName:@"LCOrbit.InstallRequest" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        NSMutableDictionary *ticket = note.object;
+        if ([scenario isEqual:@"busy"]) {
+            ticket[@"status"] = @"busy";
+            return;
+        }
+        if ([scenario isEqual:@"cancel"]) {
+            ticket[@"status"] = @"accepted";
+            cancelledTicket = ticket;
+            return;
+        }
+        if ([scenario isEqual:@"failure"]) {
+            ticket[@"status"] = @"accepted";
+            cancelledTicket[@"status"] = @"installed";
+            [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbit.InstallResult" object:cancelledTicket];
+            Check(@"late-result-does-not-advance-new-queue", LCOrbitUpdateInstall.busy, nil);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [files removeItemAtURL:ticket[@"file"] error:NULL];
+                ticket[@"status"] = @"failed";
+                [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbit.InstallResult" object:ticket];
+            });
+            return;
+        }
+        requests++;
+        Check(@"validated-handoff", [ticket[@"bundle"] isEqual:@"test.orbit"] && [ticket[@"version"] isEqual:@"2"], nil);
+        ticket[@"status"] = @"accepted";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [files moveItemAtPath:folder toPath:[folder stringByAppendingString:@".old"] error:NULL];
+            [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+            [package writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+            [files removeItemAtURL:ticket[@"file"] error:NULL];
+            ticket[@"status"] = @"installed";
+            [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbit.InstallResult" object:ticket];
+        });
+    }];
+    [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        Check(@"local-update-visible", LCOrbitHasAppUpdates() && button.enabled, nil);
+        [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            Check(@"busy-host-stops-queue", !LCOrbitUpdateInstall.busy && LCOrbitHasAppUpdates(), nil);
+            scenario = @"cancel";
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            Check(@"awaiting-host", LCOrbitUpdateInstall.busy && cancelledTicket != nil, nil);
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+            Check(@"cancel-stops-queue", !LCOrbitUpdateInstall.busy && [cancelledTicket[@"cancelled"] boolValue], nil);
+            if (cancelledTicket) [files removeItemAtURL:cancelledTicket[@"file"] error:NULL];
+            scenario = @"failure";
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            Check(@"failed-install-keeps-badge", !LCOrbitUpdateInstall.busy && LCOrbitHasAppUpdates(), nil);
+            scenario = @"success";
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 7*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [center removeObserver:observer];
+            Check(@"single-install", requests == 1 && !LCOrbitUpdateInstall.busy, @(requests));
+            Check(@"installed-badge-removed", !LCOrbitHasAppUpdates(), nil);
+            Check(@"verified-version-recorded", [[LCOrbitStorage objectForKey:@"versionMap" module:@"LCOrbit.module.update"][@"test.orbit"][@"plist"] isEqual:@"2"], nil);
+            NSUInteger failures = 0;
+            for (NSDictionary *result in Results) if (![result[@"passed"] boolValue]) failures++;
+            NSDictionary *report = @{@"runtime":UIDevice.currentDevice.systemVersion, @"count":@(Results.count),
+                @"failures":@(failures), @"results":Results};
+            [[NSJSONSerialization dataWithJSONObject:report options:0 error:NULL] writeToFile:[EvidencePath stringByAppendingPathComponent:@"result.json"] atomically:YES];
+        });
+    });
+}
+
 @interface DrawerController : UIViewController @end
 @implementation DrawerController
 - (void)viewDidAppear:(BOOL)animated {
@@ -2018,6 +2124,10 @@ static void RunTests(void) {
     NSString *home=NSHomeDirectory();setenv("LC_HOME_PATH",home.UTF8String,1);EvidencePath=[home stringByAppendingPathComponent:@"Documents/DrawerEvidence"];
     [NSFileManager.defaultManager createDirectoryAtPath:EvidencePath withIntermediateDirectories:YES attributes:nil error:nil];
     Results=[NSMutableArray array];Managers=[NSMutableArray array];AutoPiPStates=[NSMutableDictionary dictionary];GitHubCompletions=[NSMutableArray array];NSMutableArray *apps=[NSMutableArray array];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--update-only"]) {
+        RunUpdateIntegration(self.view);
+        return;
+    }
     for(NSUInteger i=0;i<8;i++) {NSString *folder=[home stringByAppendingFormat:@"/Documents/Fixture%lu.app",(unsigned long)i];[NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];[@{@"CFBundleName":[NSString stringWithFormat:@"App %lu",(unsigned long)i]} writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];[apps addObject:@{@"folder":folder,@"title":[NSString stringWithFormat:@"App %lu",(unsigned long)i],@"identity":folder,@"path":folder,@"launchable":@YES}];}FixtureApps=apps;
     SwapClass(LCOrbitGuestService.class,@selector(installedApps),@selector(fixtureApps));SwapClass(LCOrbitGuestService.class,@selector(isCurrentGuest:),@selector(fixtureCurrent:));
     SwapClass(LCOrbitMultitask.class,@selector(isCurrentGuest:),@selector(fixtureCurrent:));SwapClass(LCOrbitMultitask.class,@selector(isRunningGuest:),@selector(fixtureRunning:));SwapClass(LCOrbitMultitask.class,@selector(closeGuest:error:),@selector(fixtureClose:error:));SwapClass(LCOrbitMultitask.class,@selector(isEnabled),@selector(fixtureEnabled));SwapClass(LCOrbitMultitask.class,@selector(setTaskSwitcherPresentation:error:),@selector(fixtureSetTaskSwitcherPresentation:error:));SwapClass(LCOrbitHost.class,@selector(isHostUI),@selector(fixtureHost));
