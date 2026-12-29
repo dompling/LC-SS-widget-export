@@ -2747,6 +2747,10 @@ static NSInteger FMUpdateIntervalHours(void) {
         pet.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         pet.onLeft=self.left;
         pet.selfUpdateAvailable=self.orbUpdateAvailable;
+        __weak typeof(self) weakSelf=self;
+        pet.onDockStateChanged=^(BOOL dockedHidden) {
+            [weakSelf movePetOrbToDock:dockedHidden];
+        };
         [button addSubview:pet];
         self.beadPet=pet;
         self.beadPet.hidden=self.isOpen;
@@ -2788,13 +2792,10 @@ static NSInteger FMUpdateIntervalHours(void) {
     button.userInteractionEnabled=!self.isOpen;
     button.accessibilityElementsHidden=self.isOpen;
     button.accessibilityLabel=petForm?@"LC 桌面宠物":@"LC 悬浮菜单";
-    button.accessibilityHint=petForm?@"轻触进入菜单设置，拖动移动":@"轻触展开，拖动移动，长按进入菜单设置";
+    button.accessibilityHint=@"轻触展开，拖动移动，长按进入菜单设置";
     button.accessibilityTraits=UIAccessibilityTraitButton;
     [button addTarget:self action:@selector(wakeOrb) forControlEvents:UIControlEventTouchDown];
-    if(petForm) {
-        // 宠物形态走 LCUpdateChecker 的桌面宠物行为：点宠物直接进设置。
-        [button addTarget:self action:@selector(petTapped:) forControlEvents:UIControlEventTouchUpInside];
-    } else if(BoolPref([@"override." stringByAppendingString:GuestID()],NO) &&
+    if(!petForm && BoolPref([@"override." stringByAppendingString:GuestID()],NO) &&
        BoolPref([@"doubleTap." stringByAppendingString:GuestID()],NO)) {
         UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggle)];
         tap.numberOfTapsRequired=2;[button addGestureRecognizer:tap];
@@ -2811,11 +2812,25 @@ static NSInteger FMUpdateIntervalHours(void) {
     self.orb=button;
     [self applyOrbUpdateIndicator];
 }
-- (void)petTapped:(id)sender {
-    FMHaptic(UIImpactFeedbackStyleLight,.4);
-    FMLog(@"settings-gesture",@"pet-tap");
-    [self openSettings];
+/// 靠边隐藏＝整只宠物滑出屏幕只露约 40%，探头/恢复＝滑回整只。
+/// 照 LCUpdateChecker 的 dockFloat / undockFloat：x 移到 sz*0.1 / width-sz*0.1。
+- (void)movePetOrbToDock:(BOOL)dockedHidden {
+    UIButton *orb=self.orb;
+    UIWindow *w=self.window;
+    if(!orb || !w) return;
+    CGFloat sz=orb.bounds.size.width;
+    // 靠边：滑出屏幕只剩约 40%（保留 6pt 边距）；恢复：回到贴边的 orbFrame 中心。
+    CGFloat targetX;
+    if(dockedHidden) {
+        targetX=self.left?-sz*0.1:w.bounds.size.width+sz*0.1;
+    } else {
+        targetX=CGRectGetMidX([self orbFrame]);
+    }
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.6
+        options:UIViewAnimationOptionCurveEaseOut|UIViewAnimationOptionBeginFromCurrentState
+        animations:^{ orb.center=CGPointMake(targetX,orb.center.y); } completion:nil];
 }
+
 - (void)hold:(UILongPressGestureRecognizer *)gesture {
     if(gesture.state!=UIGestureRecognizerStateBegan) return;
     FMHaptic(UIImpactFeedbackStyleMedium,.55);
@@ -2976,7 +2991,64 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     else {restore();[self scheduleOrbFade];}
 }
 
+/// 宠物形态的拖拽动作，照 LCUpdateChecker 的 dragFloat: 逐项搬：
+/// 拖起放大 1.14 并按速度倾斜，松手按甩动方向预测落边、弹簧吸附到边缘，
+/// 位置写回 onLeft/orbY。
+- (void)panPet:(UIPanGestureRecognizer *)g {
+    UIButton *v=self.orb;
+    UIWindow *w=self.window;
+    if(!v || !w) return;
+    self.beadPet.dragging=g.state==UIGestureRecognizerStateBegan || g.state==UIGestureRecognizerStateChanged;
+    CGPoint p=[g locationInView:self.overlayView];
+    if(g.state==UIGestureRecognizerStateBegan) {
+        [self cancelOrbFade];
+        self.orbFaded=NO;
+        _panStartPoint=p;
+        _panOrb=v;
+        [v.layer removeAllAnimations];
+        [UIView animateWithDuration:0.18 animations:^{
+            v.alpha=1;
+            v.transform=CGAffineTransformMakeScale(1.14,1.14);
+        }];
+    } else if(g.state==UIGestureRecognizerStateChanged) {
+        CGPoint t=[g translationInView:self.overlayView];
+        // LCUC：起始中心 + 总位移直接跟手，不做增量累积。
+        CGFloat x=Clamp(_panStartPoint.x+t.x,10,w.bounds.size.width-10);
+        CGFloat y=Clamp(_panStartPoint.y+t.y,50,w.bounds.size.height-50);
+        v.center=CGPointMake(x,y);
+        CGFloat tilt=Clamp([g velocityInView:w].x/2600.0,-0.22,0.22);
+        v.transform=CGAffineTransformRotate(CGAffineTransformMakeScale(1.14,1.14),tilt);
+    } else if(g.state==UIGestureRecognizerStateEnded ||
+              g.state==UIGestureRecognizerStateCancelled ||
+              g.state==UIGestureRecognizerStateFailed) {
+        self.beadPet.dragging=NO;
+        CGPoint vel=[g velocityInView:w];
+        // 按甩动方向预测落边（LCUC 的 projected = center.x + vel.x*0.18）
+        CGFloat projected=v.center.x+vel.x*0.18;
+        self.left=projected<w.bounds.size.width/2;
+        ((FMHitButton *)v).docksLeft=self.left;
+        CGFloat sz=v.bounds.size.width;
+        CGFloat targetX=self.left?sz/2+6:w.bounds.size.width-sz/2-6;
+        CGFloat top=MAX(25,w.safeAreaInsets.top+6);
+        CGFloat bottom=MAX(24,w.safeAreaInsets.bottom+8);
+        CGFloat targetY=Clamp(v.center.y,top,MAX(top,w.bounds.size.height-bottom-sz));
+        CGFloat dist=MAX(fabs(targetX-v.center.x),1);
+        CGFloat springVel=MIN(MAX(fabs(vel.x)/dist,0),2);
+        CGPoint target=CGPointMake(targetX,targetY);
+        self.orbY=Clamp(targetY/w.bounds.size.height,.1,.9);
+        SetPref(@"onLeft",@(self.left));
+        SetPref(@"orbY",@(self.orbY));
+        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.75
+            initialSpringVelocity:springVel
+            options:UIViewAnimationOptionCurveEaseOut|UIViewAnimationOptionBeginFromCurrentState
+            animations:^{
+                v.center=target; v.transform=CGAffineTransformIdentity; v.alpha=1;
+            } completion:^(BOOL fin){ [self scheduleOrbFade]; }];
+    }
+}
+
 - (void)pan:(UIPanGestureRecognizer *)g {
+    if(LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) { [self panPet:g]; return; }
     self.beadPet.dragging=g.state==UIGestureRecognizerStateBegan || g.state==UIGestureRecognizerStateChanged;
     // A gesture uses one configuration copy; raw touch events must not parse
     // the configuration file. Other UI events still take their own snapshots.
@@ -7652,8 +7724,19 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     LCOrbitPetSettingsVC *pet=[[LCOrbitPetSettingsVC alloc] initWithTheme:FMCurrentSettingsTheme()];
     __weak typeof(self) weakSelf=self;
     pet.onPetSettingsChanged=^{
-        [[FMManager shared] refreshOrbPreview];
-        [weakSelf rebuild];
+        // 跟侧边栏页一样：滑杆一改就重画悬浮的宠物（大小/透明度/靠边隐藏/探头），
+        // 不然设置页开着的时候背后的宠物一直是旧尺寸。合并成一次派发，不跟着控件事件刷。
+        FMManager *manager=[FMManager shared];
+        if(!manager || manager.settingsDockRedrawScheduled) return;
+        manager.settingsDockRedrawScheduled=YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.12*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            manager.settingsDockRedrawScheduled=NO;
+            [manager drawOrb];
+            [manager applyOrbUpdateIndicator];
+            [manager refreshOrbPreview];
+            [LCOrbitPetRuntime.sharedRuntime notifyParametersChanged];
+            [weakSelf rebuild];
+        });
     };
     [self.navigationController pushViewController:pet animated:YES];
 }

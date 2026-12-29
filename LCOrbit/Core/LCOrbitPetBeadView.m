@@ -19,6 +19,7 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     CADisplayLink *_displayLink;
     LCOrbitPetAlertTint _appliedTint;
     id _changeObserver;
+    BOOL _dockedHidden;
 }
 
 + (CGFloat)preferredCapSideForCurrentPetSize {
@@ -210,11 +211,14 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     LCOrbitPetStateSnapshot *snap = [_machine evaluateAtMs:nowMs];
 
     _spriteView.transform = snap.mirrored ? CGAffineTransformMakeScale(-1, 1) : CGAffineTransformIdentity;
-    if (_placement == LCOrbitPetPlacementDrawerCap) {
-        _spriteView.alpha = snap.layerAlpha;
-    } else {
-        // In bead mode, bead shell handles overall orb fade; keep sprite crisp inside shell.
-        _spriteView.alpha = 1.0;
+    // 宠物形态下没有胶囊外壳替我们做 alpha，所以「靠边后透明度」直接作用在宠物画面上。
+    // 抽屉里的宠物（DrawerCap）同样用 snapped layerAlpha。
+    _spriteView.alpha = snap.layerAlpha;
+    // 靠边隐藏＝整只宠物滑出屏幕只露 40%；探头＝滑回来（对应 LCUC 的 dockFloat / peekFloat）。
+    // 由外层移动宿主中心实现，触摸热区跟着走。
+    if (_placement == LCOrbitPetPlacementBead && _dockedHidden != snap.dockedHidden) {
+        _dockedHidden = snap.dockedHidden;
+        if (self.onDockStateChanged) self.onDockStateChanged(_dockedHidden);
     }
     [self _applyAlertTint:snap.alertTint];
 
