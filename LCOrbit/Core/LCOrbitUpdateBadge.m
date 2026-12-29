@@ -21,13 +21,34 @@ BOOL LCOrbitIsAppsBar(UINavigationBar *bar) {
     return bar.window && !bar.hidden && [bar.topItem.title isEqual:NSLocalizedString(@"lc.appList.myApps", nil)];
 }
 
-static char queueObserverKey;
-static void RefreshQueueButton(void);
-static __weak UINavigationItem *gQueueItem;
-static __weak UINavigationBar *gQueueBar;
+static char queueObserverKey, refreshPendingKey;
+static BOOL checking;
+static void UpdateToolbar(UINavigationBar *bar);
+
+static BOOL ContainsQueueItem(UINavigationItem *item) {
+    UIBarButtonItem *entry = objc_getAssociatedObject(item, &buttonKey);
+    if (!entry) return NO;
+    if (@available(iOS 16.0, *)) {
+        for (UIBarButtonItemGroup *group in item.trailingItemGroups)
+            if ([group.barButtonItems containsObject:entry]) return YES;
+        if ([item.pinnedTrailingGroup.barButtonItems containsObject:entry]) return YES;
+    }
+    return [item.rightBarButtonItems containsObject:entry];
+}
+
+static void ScheduleToolbar(UINavigationBar *bar) {
+    if (!LCOrbitIsAppsBar(bar) || ContainsQueueItem(bar.topItem) ||
+        objc_getAssociatedObject(bar, &refreshPendingKey)) return;
+    objc_setAssociatedObject(bar, &refreshPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        objc_setAssociatedObject(bar, &refreshPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UpdateToolbar(bar);
+    });
+}
 
 @interface LCOrbitQueueButton : UIButton
 @property(nonatomic,strong) UILabel *countLabel;
+@property(nonatomic,weak) UINavigationBar *bar;
 @end
 @implementation LCOrbitQueueButton
 - (instancetype)init {
@@ -55,101 +76,76 @@ static __weak UINavigationBar *gQueueBar;
     self.countLabel.frame = CGRectMake(CGRectGetWidth(self.bounds) - width, -2, width, 16);
 }
 - (void)beginQueue {
-    UINavigationBar *bar = gQueueBar;
-    if (!bar) return;
-    [LCOrbitUpdateInstall toggleBatch:bar];
+    if (!LCOrbitIsAppsBar(self.bar) || checking || !LCOrbitModulesEnabled()) return;
+    if (LCOrbitUpdateInstall.busy || updates.count) {
+        [LCOrbitUpdateInstall toggleBatch:self.bar];
+        return;
+    }
+    checking = YES;
+    LCOrbitRefreshUpdateBadges();
+    [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:nil completion:^(NSDictionary *summary) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            checking = NO;
+            LCOrbitRefreshUpdateBadges();
+        });
+    }];
 }
 @end
 
 @interface LCOrbitQueueBarObserver : NSObject
+@property(nonatomic,weak) UINavigationBar *bar;
 @end
 @implementation LCOrbitQueueBarObserver
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     (void)path; (void)change; (void)context;
-    if (object != gQueueItem) return;
-    if (@available(iOS 16.0, *)) {
-        if ([(UINavigationItem *)object trailingItemGroups].count == 2) RefreshQueueButton();
-    }
+    if (object == self.bar.topItem) ScheduleToolbar(self.bar);
 }
 @end
 
-static void RefreshQueueButton(void) {
-    UINavigationItem *item = gQueueItem;
-    if (!item) return;
-    if (@available(iOS 16.0, *)) {
-        NSArray<UIBarButtonItemGroup *> *groups = item.trailingItemGroups;
-        UIBarButtonItem *entry = objc_getAssociatedObject(item, &buttonKey);
-        UIBarButtonItemGroup *own = entry.buttonGroup;
-        BOOL attached = own && [groups containsObject:own] && own.barButtonItems.count == 1 &&
-            own.barButtonItems.firstObject == entry;
-        if (!LCOrbitIsAppsBar(gQueueBar)) {
-            if (attached) {
-                NSMutableArray *remaining = [groups mutableCopy];
-                [remaining removeObjectIdenticalTo:own];
-                [UIView performWithoutAnimation:^{ item.trailingItemGroups = remaining; }];
-            }
-            gQueueItem = nil;
-            return;
-        }
-        BOOL replace = NO;
-        if (@available(iOS 26.0, *)) {
-            replace = entry && ![((LCOrbitQueueButton *)entry.customView).countLabel.text
-                isEqualToString:@(updates.count).stringValue];
-        }
-        if (!attached) {
-            if (groups.count != 2 || item.rightBarButtonItems.count || item.pinnedTrailingGroup) return;
-            for (UIBarButtonItemGroup *group in groups)
-                if (group.hidden || group.representativeItem || group.barButtonItems.count != 1) return;
-        }
-        if (!entry || replace) {
-            entry = [[UIBarButtonItem alloc] initWithCustomView:[LCOrbitQueueButton new]];
-            if (@available(iOS 26.0, *)) {
-                if (updates.count) entry.badge = [UIBarButtonItemBadge badgeWithCount:updates.count];
-            }
-            objc_setAssociatedObject(item, &buttonKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (!attached || replace) [UIView performWithoutAnimation:^{
-            if (attached) own.barButtonItems = @[entry];
-            else {
-                UIBarButtonItemGroup *pluginGroup = entry.buttonGroup ?: [entry creatingFixedGroup];
-                item.trailingItemGroups = [@[pluginGroup] arrayByAddingObjectsFromArray:groups];
-            }
-        }];
-        LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
-        if (@available(iOS 26.0, *)) button.countLabel.hidden = YES;
-        else button.countLabel.hidden = !updates.count;
-        BOOL busy = LCOrbitUpdateInstall.busy;
-        button.countLabel.text = @(updates.count).stringValue;
-        button.accessibilityLabel = updates.count ? @"一键更新" : @"立即检测";
-        button.accessibilityValue = busy ? @"更新中…" : (updates.count ? button.countLabel.text : nil);
-        [button setNeedsLayout];
-        button.enabled = busy || updates.count > 0;
-        CALayer *layer = button.imageView.layer;
-        if (!busy) [layer removeAnimationForKey:@"lcorbit.spin"];
-        else if (![layer animationForKey:@"lcorbit.spin"]) {
-            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-            spin.toValue = @(2 * M_PI);
-            spin.duration = 1;
-            spin.repeatCount = HUGE_VALF;
-            [layer addAnimation:spin forKey:@"lcorbit.spin"];
-        }
-        return;
-    }
-    // iOS 15 fallback: 右侧 bar button
+static void RefreshQueueButton(UINavigationBar *bar) {
+    UINavigationItem *item = bar.topItem;
+    if (!item || !LCOrbitIsAppsBar(bar)) return;
     UIBarButtonItem *entry = objc_getAssociatedObject(item, &buttonKey);
     if (!entry) {
-        LCOrbitQueueButton *button = [LCOrbitQueueButton new];
-        entry = [[UIBarButtonItem alloc] initWithCustomView:button];
+        entry = [[UIBarButtonItem alloc] initWithCustomView:[LCOrbitQueueButton new]];
         objc_setAssociatedObject(item, &buttonKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
-    BOOL busy = LCOrbitUpdateInstall.busy;
-    button.countLabel.hidden = busy || !updates.count;
-    button.countLabel.text = updates.count > 99 ? @"99+" : @(updates.count).stringValue;
-    button.userInteractionEnabled = !busy;
-    button.enabled = busy || updates.count > 0;
-    if (item.rightBarButtonItems.count && ![item.rightBarButtonItems containsObject:entry])
-        item.rightBarButtonItems = [item.rightBarButtonItems arrayByAddingObject:entry];
+    button.bar = bar;
+    if (!ContainsQueueItem(item)) {
+        [UIView performWithoutAnimation:^{
+            if (@available(iOS 16.0, *)) {
+                NSArray *groups = item.trailingItemGroups ?: @[];
+                if (groups.count || !item.rightBarButtonItems.count) {
+                    UIBarButtonItemGroup *pluginGroup = [entry creatingFixedGroup];
+                    item.trailingItemGroups = [@[pluginGroup] arrayByAddingObjectsFromArray:groups];
+                    return;
+                }
+            }
+            item.rightBarButtonItems = [(item.rightBarButtonItems ?: @[]) arrayByAddingObject:entry];
+        }];
+    }
+    BOOL installing = LCOrbitUpdateInstall.busy;
+    BOOL busy = installing || checking;
+    if (@available(iOS 26.0, *)) {
+        button.countLabel.hidden = YES;
+        if (![button.countLabel.text isEqual:@(updates.count).stringValue])
+            entry.badge = updates.count ? [UIBarButtonItemBadge badgeWithCount:updates.count] : nil;
+    } else button.countLabel.hidden = !updates.count;
+    button.countLabel.text = @(updates.count).stringValue;
+    button.accessibilityLabel = installing ? @"取消更新" : (updates.count ? @"一键更新" : @"立即检测");
+    button.accessibilityValue = checking ? @"检测中…" : (installing ? @"更新中…" : button.countLabel.text);
+    [button setNeedsLayout];
+    button.enabled = !checking;
+    CALayer *layer = button.imageView.layer;
+    if (!busy) [layer removeAnimationForKey:@"lcorbit.spin"];
+    else if (![layer animationForKey:@"lcorbit.spin"]) {
+        CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        spin.toValue = @(2 * M_PI);
+        spin.duration = 1;
+        spin.repeatCount = HUGE_VALF;
+        [layer addAnimation:spin forKey:@"lcorbit.spin"];
+    }
 }
 
 static void UpdateToolbar(UINavigationBar *bar) {
@@ -164,10 +160,9 @@ static void UpdateToolbar(UINavigationBar *bar) {
             objc_setAssociatedObject(item, &queueObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [item addObserver:observer forKeyPath:@"trailingItemGroups" options:0 context:NULL];
         }
+        observer.bar = bar;
     }
-    gQueueBar = bar;
-    gQueueItem = item;
-    RefreshQueueButton();
+    RefreshQueueButton(bar);
 }
 
 /// 图标上的更新进度蒙版（仿 LCUpdateChecker 的 LCUCIconMask）：
@@ -350,9 +345,7 @@ static void ObserveLayout(Class cls, BOOL toolbar) {
             UpdateIcon(view);
         } else {
             UINavigationBar *bar = (UINavigationBar *)view;
-            UIBarButtonItem *entry = objc_getAssociatedObject(bar.topItem, &buttonKey);
-            if (LCOrbitIsAppsBar(bar) && (!entry || ![bar.topItem.rightBarButtonItems containsObject:entry]))
-                dispatch_async(dispatch_get_main_queue(), ^{ UpdateToolbar(bar); });
+            ScheduleToolbar(bar);
         }
     });
     class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));

@@ -278,6 +278,7 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
                                 onSelect:^(NSInteger index) {
         [[LCOrbitStorage preferences] setInteger:index forKey:kUpdateBadgeStyleKey];
         [[LCOrbitStorage preferences] synchronize];
+        [NSNotificationCenter.defaultCenter postNotificationName:LCOrbitUpdatesDidChangeNotification object:nil];
         [weakSelf rebuild];
     }];
 }

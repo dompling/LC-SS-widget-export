@@ -1450,8 +1450,12 @@ static void FMHookAppDelegate(id<UIApplicationDelegate> delegate) {
     if([cls instancesRespondToSelector:origSel]) return;
     Method origMethod = class_getInstanceMethod(cls, sel);
     if(origMethod) {
-        class_addMethod(cls, origSel, method_getImplementation(origMethod), method_getTypeEncoding(origMethod));
-        method_setImplementation(origMethod, (IMP)FMHooked_appDelegate_supportedInterfaceOrientations);
+        IMP replacement=(IMP)FMHooked_appDelegate_supportedInterfaceOrientations;
+        const char *types=method_getTypeEncoding(origMethod);
+        if(method_getImplementation(origMethod)==replacement ||
+           !class_addMethod(cls, origSel, method_getImplementation(origMethod), types)) return;
+        if(!class_addMethod(cls, sel, replacement, types))
+            class_replaceMethod(cls, sel, replacement, types);
     } else {
         class_addMethod(cls, sel, (IMP)FMHooked_appDelegate_supportedInterfaceOrientations, "Q@:@@");
     }
