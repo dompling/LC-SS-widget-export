@@ -212,13 +212,7 @@ static NSString *FolderPath(id folder) {
     return StoredSelection(category);
 }
 
-+ (NSURL *)exportToFolder:(NSURL *)folder error:(NSError **)error {
-    NSString *folderPath = FolderPath(folder);
-    NSFileManager *manager = NSFileManager.defaultManager;
-    if (!folderPath.length || ![manager fileExistsAtPath:folderPath isDirectory:NULL]) {
-        if (error) *error = SideloadError(@"请先选择备份目录");
-        return nil;
-    }
++ (NSData *)exportDataWithError:(NSError **)error {
     NSArray<NSString *> *selected = [self selectedCategories];
     if (!selected.count) {
         if (error) *error = SideloadError(@"至少勾选一类要备份的侧载信息");
@@ -260,9 +254,18 @@ static NSString *FolderPath(id folder) {
         @"anisette": @{@"prefs": anisette},
         @"note": @"本文件不含 Apple ID / 证书私钥；账户与证书需要钥匙串访问，当前版本未做。"
     };
-    NSData *data = [NSJSONSerialization dataWithJSONObject:payload
-                                                   options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
-                                                     error:error];
+    return [NSJSONSerialization dataWithJSONObject:payload
+        options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:error];
+}
+
++ (NSURL *)exportToFolder:(NSURL *)folder error:(NSError **)error {
+    NSString *folderPath = FolderPath(folder);
+    NSFileManager *manager = NSFileManager.defaultManager;
+    if (!folderPath.length || ![manager fileExistsAtPath:folderPath isDirectory:NULL]) {
+        if (error) *error = SideloadError(@"请先选择备份目录");
+        return nil;
+    }
+    NSData *data = [self exportDataWithError:error];
     if (!data) return nil;
 
     NSString *base = [@"SideStoreInfoBackup-" stringByAppendingString:TimestampName(NSDate.date)];

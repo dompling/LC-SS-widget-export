@@ -3,6 +3,12 @@
 #import <fcntl.h>
 #import <unistd.h>
 
+NSString *LCOrbitBackupRootKey(NSString *root) {
+    NSString *key = root.lowercaseString;
+    if ([key isEqual:@"appgroup-shared"]) return @"appgroup";
+    return [@[@"documents", @"library", @"appgroup"] containsObject:key] ? key : nil;
+}
+
 BOOL LCOrbitBackupAllowed(NSString *path) {
     NSArray<NSString *> *parts = [path.lowercaseString componentsSeparatedByString:@"/"];
     if (parts.count < 2) return NO;
@@ -15,8 +21,8 @@ BOOL LCOrbitBackupAllowed(NSString *path) {
         if (!part.length || [part isEqual:@"."] || [part isEqual:@".."] ||
             [part containsString:@"\\"] || [part containsString:@":"] ||
             [part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
-            [@[@"logs", @"caches", @"lcorbit", @"lcupdatechecker", @"lc orbit backups", @"sidestore.app",
-               @"lcfloatingmenu.json", @"cookies", @"tmp", @".ssh", @".netrc", @".env",
+            [@[@"logs", @"lcorbit", @"lcupdatechecker", @"lc orbit backups",
+               @"lcfloatingmenu.json", @"cookies", @".ssh", @".netrc", @".env",
                @"webdav", @"credentials", @"secrets", @"anisette", @"sidestore"] containsObject:part] ||
             [part hasPrefix:@"lcorbitbackup-"] || [part hasPrefix:@"livecontainerbackup-"] || [part hasPrefix:@"sidestorelivecontainerbackup-"] ||
             [part hasPrefix:@"lcfloatingmenu."] || [part hasPrefix:@"lcupdatechecker."] ||
@@ -36,8 +42,8 @@ static NSString *BackupRestorePrefix(NSString *path,BOOL app){
     NSArray *parts=path.pathComponents;
     NSString *root=parts.firstObject;
     NSArray *dirs=nil;
-    if([root isEqual:@"Documents"])dirs=app?@[@"Applications"]:@[@"Data/Application"];
-    else if([root hasPrefix:@"AppGroup"])
+    if([LCOrbitBackupRootKey(root) isEqual:@"documents"])dirs=app?@[@"Applications"]:@[@"Data/Application"];
+    else if([LCOrbitBackupRootKey(root) isEqual:@"appgroup"])
         dirs=app?@[@"LiveContainer/Applications",@"LiveContainer/Shared/Applications",@"Shared/Applications"]:
             @[@"LiveContainer/Data/Application",@"LiveContainer/Shared/Data/Application",@"Shared/Data/Application",
               @"LiveContainer/Shared/Data",@"Shared/Data"];
@@ -64,7 +70,7 @@ static NSString *BackupRestoreGroup(NSString *path) {
     for(NSString *part in c)if(!part.length||[part isEqual:@"."]||[part isEqual:@".."])return nil;
     if([c[0] isEqual:@"tmp"])return @"tmp";
     NSUInteger i=1;
-    if([c[0] hasPrefix:@"AppGroup"]&&[c[i] isEqual:@"LiveContainer"])i++;
+    if([LCOrbitBackupRootKey(c[0]) isEqual:@"appgroup"]&&[c[i] isEqual:@"LiveContainer"])i++;
     BOOL shared=i<c.count&&[c[i] isEqual:@"Shared"];
     if(shared)i++;
     if(i>=c.count)return path;
@@ -111,7 +117,8 @@ NSDictionary *LCOrbitBackupGroups(LCOrbitBackupZipReader *reader) {
         BackupRestoreClaim(claims,bundle,group);
         BackupRestoreClaim(claims,BackupRestoreText(info[@"CFBundleIdentifier"]),group);
         BackupRestoreClaim(claims,BackupRestoreText(local[@"LCDataUUID"]),group);
-        for(id item in [local[@"containers"] isKindOfClass:NSArray.class]?local[@"containers"]:@[]){
+        id containersInfo=local[@"LCContainers"] ?: local[@"containers"];
+        for(id item in [containersInfo isKindOfClass:NSArray.class]?containersInfo:@[]){
             if([item isKindOfClass:NSDictionary.class]){
                 BackupRestoreClaim(claims,BackupRestoreText(item[@"folderName"]),group);
                 BackupRestoreClaim(claims,BackupRestoreText(item[@"uuid"]),group);

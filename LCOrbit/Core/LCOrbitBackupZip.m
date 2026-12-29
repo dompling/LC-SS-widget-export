@@ -111,6 +111,10 @@ static int LCOrbitBackupZipDeflateLevel(void) { return 2; }
     uint16_t method = LCOrbitBackupZipShouldStore(name, data.length) ? 0 : 8;
     if (![self beginEntry:name method:method mode:mode mtime:time(NULL)]) return NO;
     LCOrbitBackupZipEntry *e = _entries.lastObject;
+    CC_SHA256_CTX context;
+    CC_SHA256_Init(&context);
+    CC_SHA256_Update(&context, data.bytes, (CC_LONG)data.length);
+    e.digest = FinishDigest(&context);
     unsigned long long comp = 0;
     uint32_t crc = (uint32_t)crc32(crc32(0, NULL, 0), data.bytes, (uInt)data.length);
     if (method == 0) {

@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// 钥匙串扫描不在这里做（需要 SecItemCopyMatching 全量扫描，权限与安全边界都过不去），
 /// 因此账户 / 证书两类在导出里固定写成 unavailable，绝不编造数据。
 @interface LCOrbitSideloadBackup : NSObject
++ (nullable NSData *)exportDataWithError:(NSError **)error;
 + (NSArray<NSString *> *)categories;
 + (BOOL)isKnownCategory:(NSString *)category;
 /// 当前选中的类别，恒为 categories 的子集，顺序固定。

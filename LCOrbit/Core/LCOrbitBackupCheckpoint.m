@@ -1,4 +1,5 @@
 #import "LCOrbitBackupCheckpoint.h"
+#import "LCOrbitBackupZip.h"
 #import "LCOrbitStorage.h"
 
 /// 与 LCOrbitBackupSource / LCOrbitBackupCenterVC 的偏好键同域（LCFloatingMenu.*）。
@@ -37,8 +38,8 @@ static NSString *const kBackupCheckpointKey = @"LCFloatingMenu.backupCheckpoint"
     id stored = [[LCOrbitStorage preferences] objectForKey:kBackupCheckpointKey];
     if (![stored isKindOfClass:NSDictionary.class]) return nil;
     LCOrbitBackupCheckpoint *checkpoint = [[self alloc] initWithDictionary:(NSDictionary *)stored];
-    // 归档已经不在了，这份 checkpoint 续不上，当没有。
-    if (!checkpoint || !checkpoint.archiveExists) return nil;
+    if (checkpoint.archiveExists && [checkpoint.archivePath.lastPathComponent hasPrefix:@"LCOrbitBackup-"] &&
+        [LCOrbitBackupZipReader readerWithPath:checkpoint.archivePath]) return nil;
     return checkpoint;
 }
 
@@ -48,7 +49,7 @@ static NSString *const kBackupCheckpointKey = @"LCFloatingMenu.backupCheckpoint"
                              cursor:(nullable NSString *)cursor
                          totalFiles:(NSUInteger)totalFiles {
     NSDictionary *existing = [[LCOrbitStorage preferences] objectForKey:kBackupCheckpointKey];
-    NSTimeInterval startedAt = [existing isKindOfClass:NSDictionary.class]
+    NSTimeInterval startedAt = [existing isKindOfClass:NSDictionary.class] && [existing[@"archive"] isEqual:archivePath]
         ? [((NSDictionary *)existing)[@"startedAt"] doubleValue] : 0;
     if (startedAt <= 0) startedAt = NSDate.date.timeIntervalSince1970;
 

@@ -20,9 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// 上次更新的时间（timeIntervalSince1970）。
 @property (nonatomic, readonly) NSTimeInterval updatedAt;
 
-/// 读当前未完成的 checkpoint；没有、或归档已经不在了，返回 nil。
 + (nullable instancetype)load;
-/// 写 checkpoint，并返回实例（调用方随后可以直接续上）。
 + (instancetype)saveWithArchivePath:(NSString *)archivePath
                               files:(NSUInteger)files
                               bytes:(unsigned long long)bytes
@@ -30,7 +28,6 @@ NS_ASSUME_NONNULL_BEGIN
                          totalFiles:(NSUInteger)totalFiles;
 + (void)clear;
 
-/// 读 checkpoint 时用：归档文件还在不在（做续备前必须先确认，不然续不上）。
 - (BOOL)archiveExists;
 
 @end
