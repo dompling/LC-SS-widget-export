@@ -137,7 +137,9 @@ static int LCOrbitBackupZipDeflateLevel(void) { return 2; }
     int in = open(src.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK);
     if (in < 0) { if (stageOut) *stageOut = @"open"; if (errOut) *errOut = errno; return NO; }
     struct stat st;
-    if (fstat(in, &st) || !S_ISREG(st.st_mode)) { close(in); return NO; }
+    struct stat output;
+    if (fstat(in, &st) || !S_ISREG(st.st_mode) || fstat(_fd, &output) ||
+        (output.st_dev == st.st_dev && output.st_ino == st.st_ino)) { close(in); return NO; }
     struct stat stBefore = st;
     uint8_t *buf = malloc(1024 * 1024);
 

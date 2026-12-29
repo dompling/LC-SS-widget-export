@@ -18,7 +18,7 @@ BOOL LCOrbitBackupAllowed(NSString *path) {
             [@[@"logs", @"caches", @"lcorbit", @"lcupdatechecker", @"lc orbit backups", @"sidestore.app",
                @"lcfloatingmenu.json", @"cookies", @"tmp", @".ssh", @".netrc", @".env",
                @"webdav", @"credentials", @"secrets", @"anisette", @"sidestore"] containsObject:part] ||
-            [part hasPrefix:@"livecontainerbackup-"] || [part hasPrefix:@"sidestorelivecontainerbackup-"] ||
+            [part hasPrefix:@"lcorbitbackup-"] || [part hasPrefix:@"livecontainerbackup-"] || [part hasPrefix:@"sidestorelivecontainerbackup-"] ||
             [part hasPrefix:@"lcfloatingmenu."] || [part hasPrefix:@"lcupdatechecker."] ||
             [part hasPrefix:@".lcorbit-"] || [part containsString:@"keychain"] ||
             [part containsString:@"sideloadbackup"] || [part containsString:@"password"] ||

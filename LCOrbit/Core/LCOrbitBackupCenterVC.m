@@ -19,7 +19,6 @@ static NSString *const kBackupExcludeTmpKey   = @"LCFloatingMenu.backupExcludeTm
 static NSString *const kBackupExcludeSSKey    = @"LCFloatingMenu.backupExcludeSideStore";
 static NSString *const kBackupKeepOnlyKey     = @"LCFloatingMenu.backupKeepOnly";
 static NSString *const kBackupExcludeAppsKey  = @"LCFloatingMenu.backupExcludeApps";
-static NSString *const kBackupRestoreMirrorKey = @"LCFloatingMenu.backupRestoreMirror";
 
 #pragma mark - 共享
 
@@ -890,10 +889,6 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
     return keys;
 }
 
-- (void)mirrorSwitchChanged:(UISwitch *)sender {
-    LCBackupSetBool(kBackupRestoreMirrorKey, sender.isOn);
-}
-
 - (NSArray<UIView *> *)pickRowsForKeys:(NSArray<NSString *> *)keys {
     NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithCapacity:keys.count];
     for (NSString *key in keys) {
@@ -942,7 +937,7 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
                                                   roots:[LCOrbitBackupEngine roots]
                                                 catalog:catalog
                                               selection:selection
-                                                 mirror:LCBackupPreferenceBool(kBackupRestoreMirrorKey)
+                                                 mirror:NO
                                                progress:nil
                                                   error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -975,9 +970,9 @@ static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
 
     LCBackupAddGroup(self.stack, @"恢复方式", @[
         [LCOrbitSettingsViews switchRowWithTitle:@"全量镜像恢复"
-                                            isOn:LCBackupPreferenceBool(kBackupRestoreMirrorKey)
-                                         enabled:YES tag:601 theme:self.theme
-                                          target:self action:@selector(mirrorSwitchChanged:)]
+                                            isOn:NO
+                                         enabled:NO tag:601 theme:self.theme
+                                          target:nil action:NULL]
     ], self.theme);
 
     UIButton *confirm = [UIButton buttonWithType:UIButtonTypeSystem];
