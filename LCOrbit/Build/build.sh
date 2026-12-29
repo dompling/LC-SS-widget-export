@@ -50,7 +50,7 @@ mkdir -p "$(dirname "$OUT")"
 xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -fobjc-arc -O2 \
     -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore \
     -framework ImageIO -framework UniformTypeIdentifiers -lcompression -lz \
-    -framework CoreGraphics -framework Security -install_name '@rpath/LCFloatingMenu.dylib' \
+    -framework CoreGraphics -framework Security -framework UserNotifications -install_name '@rpath/LCFloatingMenu.dylib' \
     "$ROOT/LCOrbit/Core/LCOrbitCore.m" \
     "$ROOT/LCOrbit/Core/LCOrbitHost.m" \
     "$ROOT/LCOrbit/Core/LCOrbitGuestUIKitDiagnostics.m" \
@@ -95,9 +95,11 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitUpdateBinding.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateInstallDownload.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateQueue.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateNotify.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupCenterVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupEngine.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupSource.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitSideloadBackup.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupRestore.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupWebDAV.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupZip.m" \

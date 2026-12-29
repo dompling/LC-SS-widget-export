@@ -28,6 +28,8 @@
 #import "../LCOrbit/Core/LCOrbitUpdateSettingsVC.h"
 #import "../LCOrbit/Core/LCOrbitBackupCenterVC.h"
 #import "../LCOrbit/Core/LCOrbitAppDetailVC.h"
+#import "../LCOrbit/Core/LCOrbitUpdateEngine.h"
+#import "../LCOrbit/Core/LCOrbitUpdateBadge.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -1914,6 +1916,8 @@ static id FMLayoutChangeObserver=nil;
 static id FMScreenAwakeActiveObserver=nil;
 static id FMScreenAwakeBackgroundObserver=nil;
 static id FMScreenAwakeResignObserver=nil;
+static id FMUpdateLifecycleObserver=nil;
+static id FMUpdateBackgroundObserver=nil;
 
 // One element of the drawer popping in like the wloc dock icons: it starts
 // small, transparent and pushed toward the wall, then springs into place
@@ -2284,6 +2288,37 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
             UIApplication.sharedApplication.idleTimerDisabled=NO;
         }];
     }
+    if(!FMUpdateLifecycleObserver) {
+        __weak typeof(self) weakSelf=self;
+        FMUpdateLifecycleObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            FMManager *manager=weakSelf;if(!manager) return;
+            // 宿主真正进入前台才装角标宿主并跑自动检测；后台不初始化。
+            if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive) LCOrbitStartUpdateHost();
+            [manager checkOrbUpdateIfNeeded];
+        }];
+    }
+    if(!FMUpdateBackgroundObserver) {
+        FMUpdateBackgroundObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            if(!BoolPref(@"autoCheckUpdate",YES)) return;
+            // 进后台：申请一小段执行窗口跑一次轻量检测
+            // （只查已安装源与已绑定 GitHub 仓库；失败整轮丢弃，不动旧红点）。
+            __block UIBackgroundTaskIdentifier task=UIBackgroundTaskInvalid;
+            task=[UIApplication.sharedApplication beginBackgroundTaskWithName:@"LCOrbitUpdateLight"
+                expirationHandler:^{
+                if(task!=UIBackgroundTaskInvalid) {
+                    [UIApplication.sharedApplication endBackgroundTask:task];
+                    task=UIBackgroundTaskInvalid;
+                }
+            }];
+            [LCOrbitUpdateEngine checkLightWithCompletion:^(NSDictionary *summary) {
+                (void)summary;
+                if(task!=UIBackgroundTaskInvalid) {
+                    [UIApplication.sharedApplication endBackgroundTask:task];
+                    task=UIBackgroundTaskInvalid;
+                }
+            }];
+        }];
+    }
     [self syncScreenAwakeState];
     FMLog(@"overlay-ready",[NSString stringWithFormat:@"available=%lu context=%@",
         (unsigned long)self.apps.count,FMHostUI()?@"lc-host":@"guest"]);
@@ -2549,18 +2584,25 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
         if(!self.isOpen && BoolPref(@"idleFade",YES)) [self scheduleOrbFade];
     }
 }
+/// 检测间隔（小时），0 = 手动。跟 LCOrbitUpdateSettingsVC 写的是同一个键。
+static NSInteger FMUpdateIntervalHours(void) {
+    id v=[HostDefaults() objectForKey:Pref(@"updateCheckIntervalHours")];
+    return [v respondsToSelector:@selector(integerValue)]?[v integerValue]:6;
+}
 - (void)syncAutomaticUpdateTimer {
-    if(!BoolPref(@"autoCheckUpdate",YES)) {
+    if(!BoolPref(@"autoCheckUpdate",YES) || FMUpdateIntervalHours()<=0) {
         [self.orbUpdateTimer invalidate];
         self.orbUpdateTimer=nil;
         return;
     }
-    if(!self.orbUpdateTimer) {
-        __weak typeof(self) weakSelf=self;
-        self.orbUpdateTimer=[NSTimer scheduledTimerWithTimeInterval:60*60 repeats:YES block:^(NSTimer *timer) {
-            [weakSelf checkOrbUpdateIfNeeded];
-        }];
-    }
+    NSTimeInterval interval=(NSTimeInterval)FMUpdateIntervalHours()*3600;
+    if(self.orbUpdateTimer && fabs(self.orbUpdateTimer.timeInterval-interval)<1) return;
+    [self.orbUpdateTimer invalidate];
+    self.orbUpdateTimer=nil;
+    __weak typeof(self) weakSelf=self;
+    self.orbUpdateTimer=[NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer *timer) {
+        [weakSelf checkOrbUpdateIfNeeded];
+    }];
 }
 - (void)checkOrbUpdateIfNeeded {
     [self syncAutomaticUpdateTimer];
@@ -2580,12 +2622,18 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
         self.orbUpdateAvailable=wasAvailable;
         [self applyOrbUpdateIndicator];
     }
+    // 自动检测间隔跟设置页「检测间隔」同一个键（小时，0=手动）。
+    NSInteger intervalHours=FMUpdateIntervalHours();
+    if(intervalHours<=0) return;
+    NSTimeInterval interval=(NSTimeInterval)intervalHours*3600;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
     NSTimeInterval last=[defaults doubleForKey:FMUpdateCacheTime];
     NSTimeInterval success=[defaults doubleForKey:FMUpdateCacheSuccess];
-    if(last>0 && now>=last && now-last<(success>=last?FMUpdateRefreshInterval:FMUpdateRetryInterval)) return;
+    if(last>0 && now>=last && now-last<(success>=last?interval:MIN(interval,FMUpdateRetryInterval))) return;
     self.orbUpdateChecking=YES;
     [defaults setDouble:now forKey:FMUpdateCacheTime];
+    // 顺带跑一次应用更新自动检测（引擎内部按同一间隔节流）。
+    [LCOrbitUpdateEngine checkIfDueWithTrigger:@"auto" progress:nil completion:nil];
     __weak typeof(self) weakSelf=self;
     FMFetchUpdateRelease(12,^(NSDictionary *release,NSError *error,NSUInteger sequence) {
         dispatch_async(dispatch_get_main_queue(), ^{

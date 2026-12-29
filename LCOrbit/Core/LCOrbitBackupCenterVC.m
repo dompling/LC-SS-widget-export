@@ -4,6 +4,7 @@
 #import "LCOrbitBackupSource.h"
 #import "LCOrbitBackupWebDAV.h"
 #import "LCOrbitBackupZip.h"
+#import "LCOrbitSideloadBackup.h"
 #import "LCOrbitGuestService.h"
 #import "LCOrbitSettingsPolicy.h"
 #import "LCOrbitStorage.h"
@@ -1098,8 +1099,8 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
 @interface LCOrbitSideloadBackupVC ()
 @property(nonatomic,strong) LCOrbitSettingsTheme *theme;
 @property(nonatomic,strong) UIStackView *stack;
-@property(nonatomic,strong) NSMutableSet<NSString *> *categories;
 @property(nonatomic,copy) NSString *status;
+@property(nonatomic,strong) NSArray<NSURL *> *backups;
 @end
 
 @implementation LCOrbitSideloadBackupVC
@@ -1107,8 +1108,8 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
 - (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme {
     if ((self = [super initWithNibName:nil bundle:nil])) {
         _theme = theme;
-        _categories = [NSMutableSet setWithArray:@[@"account", @"cert", @"anisette"]];
         _status = @"";
+        _backups = @[];
     }
     return self;
 }
@@ -1121,6 +1122,13 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
     UIStackView *stack = nil;
     [LCOrbitSettingsViews attachScrollStack:&stack toView:self.view];
     self.stack = stack;
+    [self reloadBackups];
+    [self rebuild];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadBackups];
     [self rebuild];
 }
 
@@ -1132,13 +1140,70 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
     }
 }
 
+#pragma mark - 行为
+
+/* 备份目录里的 SideStoreInfoBackup-*.json；按名字倒序（时间戳在前缀里）。 */
+- (void)reloadBackups {
+    NSURL *folder = LCBackupOpenFolder();
+    NSArray<NSURL *> *items = folder ? ([LCOrbitBackupSource snapshotsInFolder:folder error:NULL] ?: @[]) : @[];
+    NSMutableArray<NSURL *> *jsons = [NSMutableArray array];
+    for (NSURL *url in items) {
+        if ([url.lastPathComponent hasPrefix:@"SideStoreInfoBackup-"] &&
+            [url.pathExtension.lowercaseString isEqualToString:@"json"]) {
+            [jsons addObject:url];
+        }
+    }
+    [jsons sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        return [b.lastPathComponent compare:a.lastPathComponent];
+    }];
+    self.backups = jsons;
+}
+
 - (void)switchChanged:(UISwitch *)sender {
     NSString *key = sender.accessibilityIdentifier;
     if (!key.length) return;
-    if (sender.isOn) [self.categories addObject:key];
-    else [self.categories removeObject:key];
+    [LCOrbitSideloadBackup setCategory:key selected:sender.isOn];
     [self rebuild];
 }
+
+- (void)backupNow {
+    NSURL *folder = LCBackupOpenFolder();
+    if (!folder) { LCBackupAlert(self, @"侧载信息备份", @"请先选择备份目录"); return; }
+    NSError *error = nil;
+    NSURL *url = [LCOrbitSideloadBackup exportToFolder:folder error:&error];
+    if (!url) {
+        self.status = error.localizedDescription ?: @"备份失败";
+        [self rebuild];
+        return;
+    }
+    self.status = [NSString stringWithFormat:@"已生成 %@", url.lastPathComponent];
+    [self reloadBackups];
+    [self rebuild];
+}
+
+- (void)restoreAction {
+    NSURL *url = self.backups.firstObject;
+    if (!url) { LCBackupAlert(self, @"恢复", @"还没有 SideStoreInfoBackup 备份"); return; }
+    [self restoreURL:url];
+}
+
+- (void)tapBackup:(UIControl *)sender {
+    NSURL *url = [sender isKindOfClass:LCOrbitSettingsRowControl.class]
+        ? ((LCOrbitSettingsRowControl *)sender).backupPayload : nil;
+    if ([url isKindOfClass:NSURL.class]) [self restoreURL:url];
+}
+
+- (void)restoreURL:(NSURL *)url {
+    NSError *error = nil;
+    if (![LCOrbitSideloadBackup restoreFromURL:url error:&error]) {
+        self.status = error.localizedDescription ?: @"恢复失败";
+    } else {
+        self.status = [NSString stringWithFormat:@"已恢复 %@ 的选择状态与 Anisette 偏好", url.lastPathComponent];
+    }
+    [self rebuild];
+}
+
+#pragma mark - 界面
 
 - (void)rebuild {
     if (!self.stack) return;
@@ -1148,26 +1213,46 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
     NSArray<NSString *> *keys = @[@"account", @"cert", @"anisette"];
     NSMutableArray<UIView *> *rows = [NSMutableArray array];
     for (NSUInteger index = 0; index < labels.count; index++) {
+        NSString *key = keys[index];
         UIView *row = [LCOrbitSettingsViews switchRowWithTitle:labels[index]
-                                                         isOn:[self.categories containsObject:keys[index]]
+                                                         isOn:[LCOrbitSideloadBackup categorySelected:key]
                                                       enabled:YES tag:0
                                                         theme:self.theme target:self
                                                        action:@selector(switchChanged:)];
         for (UIView *sub in row.subviews) {
-            if ([sub isKindOfClass:UISwitch.class]) ((UISwitch *)sub).accessibilityIdentifier = keys[index];
+            if ([sub isKindOfClass:UISwitch.class]) ((UISwitch *)sub).accessibilityIdentifier = key;
         }
         [rows addObject:row];
     }
     LCBackupAddGroup(self.stack, @"备份内容", rows, self.theme);
 
     LCBackupAddGroup(self.stack, nil, @[
-        LCBackupRow(@"只备份 SideStore 相关钥匙串项与 Anisette 偏好", nil, NO, NO, self.theme, nil, NULL)
+        LCBackupRow(@"只导出 Anisette 偏好；钥匙串扫描（账户 / 证书）本版本未开放",
+                    nil, NO, NO, self.theme, nil, NULL)
+    ], self.theme);
+
+    LCBackupAddGroup(self.stack, @"操作", @[
+        LCBackupRow(@"立即备份", nil, YES, NO, self.theme, self, @selector(backupNow)),
+        LCBackupRow(@"恢复备份", nil, YES, NO, self.theme, self, @selector(restoreAction))
     ], self.theme);
 
     if (self.status.length) {
         LCBackupAddGroup(self.stack, nil, @[
             LCBackupRow(self.status, nil, NO, NO, self.theme, nil, NULL)
         ], self.theme);
+    }
+
+    if (self.backups.count) {
+        NSMutableArray<UIView *> *backupRows = [NSMutableArray arrayWithCapacity:self.backups.count];
+        for (NSURL *url in self.backups) {
+            UIControl *row = LCBackupRow(url.lastPathComponent, nil, YES, NO,
+                                         self.theme, self, @selector(tapBackup:));
+            if ([row isKindOfClass:LCOrbitSettingsRowControl.class]) {
+                ((LCOrbitSettingsRowControl *)row).backupPayload = url;
+            }
+            [backupRows addObject:row];
+        }
+        LCBackupAddGroup(self.stack, @"侧载备份", backupRows, self.theme);
     }
 }
 

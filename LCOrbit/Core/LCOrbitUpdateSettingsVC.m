@@ -4,11 +4,15 @@
 #import "LCOrbitUpdateBinding.h"
 #import "LCOrbitStorage.h"
 #import "LCOrbitHost.h"
+#import <UserNotifications/UserNotifications.h>
 
 static NSString *const kAutoCheckUpdateKey = @"LCFloatingMenu.autoCheckUpdate";
 static NSString *const kUpdateIntervalKey  = @"LCFloatingMenu.updateCheckIntervalHours";
 static NSString *const kUpdateScopeKey     = @"LCFloatingMenu.updateCheckScope";
 static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
+// 与 LCOrbitUpdateNotify.m 读的是同一个键，开关一处改、通知那边立刻生效。
+static NSString *const kNotifyUpdateEnabledKey = @"LCFloatingMenu.updateNotifyEnabled";
+static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourcesEnabled";
 
 @interface LCOrbitUpdateListPlaceholderVC : UIViewController <LCOrbitThemedPage>
 - (instancetype)initWithTitle:(NSString *)title
@@ -133,6 +137,84 @@ static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
     if (self.onAutoCheckChanged) self.onAutoCheckChanged(sender.isOn);
 }
 
+- (BOOL)notifyEnabled {
+    id val = [[LCOrbitStorage preferences] objectForKey:kNotifyUpdateEnabledKey];
+    return [val respondsToSelector:@selector(boolValue)] ? [val boolValue] : YES;
+}
+
+- (BOOL)builtinSourcesEnabled {
+    id val = [[LCOrbitStorage preferences] objectForKey:kBuiltinSourcesEnabledKey];
+    return [val respondsToSelector:@selector(boolValue)] ? [val boolValue] : YES;
+}
+
+- (void)builtinSourcesToggled:(UISwitch *)sender {
+    [[LCOrbitStorage preferences] setBool:sender.isOn forKey:kBuiltinSourcesEnabledKey];
+    [[LCOrbitStorage preferences] synchronize];
+    [LCOrbitUpdateEngine revalidate];
+}
+
+- (void)notifyToggled:(UISwitch *)sender {
+    [[LCOrbitStorage preferences] setBool:sender.isOn forKey:kNotifyUpdateEnabledKey];
+    [[LCOrbitStorage preferences] synchronize];
+}
+
+- (void)sendTestNotification {
+    __weak typeof(self) weakSelf = self;
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    void (^send)(void) = ^{
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = @"微珠：测试通知";
+        content.body = @"通知已开启，有应用可以更新时会在这里提醒你。";
+        content.sound = UNNotificationSound.defaultSound;
+        NSString *ident = [NSString stringWithFormat:@"LCOrbit.test.%@",
+                           NSUUID.UUID.UUIDString];
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:ident
+                                                                             content:content
+                                                                             trigger:nil];
+        [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (error) {
+                    [weakSelf showMessage:@"发送测试通知"
+                                    message:[NSString stringWithFormat:@"发送失败：%@",
+                                             error.localizedDescription ?: @"未知错误"]];
+                } else {
+                    [weakSelf showMessage:@"发送测试通知" message:@"已发送，请回到桌面查看通知。"];
+                }
+            });
+        }];
+    };
+
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        UNAuthorizationStatus status = settings.authorizationStatus;
+        if (status == UNAuthorizationStatusAuthorized ||
+            status == UNAuthorizationStatusProvisional ||
+            status == UNAuthorizationStatusEphemeral) {
+            send();
+            return;
+        }
+        if (status == UNAuthorizationStatusDenied) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf showMessage:@"发送测试通知"
+                                message:@"通知权限已被关闭，请到系统设置里为微珠重新打开通知。"];
+            });
+            return;
+        }
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert |
+                                                  UNAuthorizationOptionBadge |
+                                                  UNAuthorizationOptionSound)
+                              completionHandler:^(BOOL granted, NSError *error) {
+            (void)error;
+            if (granted) {
+                send();
+                return;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf showMessage:@"发送测试通知" message:@"未获得通知权限，无法发送测试通知。"];
+            });
+        }];
+    }];
+}
+
 - (void)triggerImmediateCheck {
     if (self.presentedViewController) return;
     __weak typeof(self) weakSelf = self;
@@ -205,6 +287,17 @@ static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
 #pragma mark - 仓库源
 
 - (NSArray<NSString *> *)sourceURLStrings {
+    // 与检测引擎同一口径：LC 已装源 + 内置五源（可关），剔除停用源。
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSURL *url in [LCOrbitUpdateEngine sourceURLs]) {
+        if (url.absoluteString.length) [out addObject:url.absoluteString];
+    }
+    if (!out.count) [out addObjectsFromArray:[self storedSourceURLStrings]];
+    return [out copy];
+}
+
+/// 只看 LC 已装源（不含内置五源）。导入合并时用它，避免把内置源写进用户自己的列表。
+- (NSArray<NSString *> *)storedSourceURLStrings {
     NSArray *raw = [[LCOrbitHost hostDefaults] arrayForKey:kAltStoreSourceURLsKey];
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     for (id item in raw) {
@@ -288,7 +381,8 @@ static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
 
 - (void)importSourceText:(NSString *)text {
     NSArray<NSString *> *lines = [(text ?: @"") componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
-    NSArray<NSString *> *existing = [self sourceURLStrings];
+    // 只往用户自己的列表里合并，不把内置五源写进去。
+    NSArray<NSString *> *existing = [self storedSourceURLStrings];
     NSMutableArray<NSString *> *merged = [existing mutableCopy];
     NSMutableSet<NSString *> *seen = [NSMutableSet setWithArray:existing];
     NSUInteger added = 0, invalid = 0, duplicate = 0;
@@ -400,6 +494,31 @@ static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
     ] indent:16 theme:self.theme];
     if (mainCard) [self.stack addArrangedSubview:mainCard];
 
+    UIView *notifySwitch = [LCOrbitSettingsViews switchRowWithTitle:@"通知更新"
+                                                               isOn:[self notifyEnabled]
+                                                            enabled:YES
+                                                                tag:402
+                                                              theme:self.theme
+                                                             target:self
+                                                             action:@selector(notifyToggled:)];
+    UIControl *testNotifyRow = [LCOrbitSettingsViews rowWithTitle:@"发送测试通知"
+                                                            value:@"立刻发一条本地通知"
+                                                           symbol:nil
+                                                       badgeColor:nil
+                                                      destructive:NO
+                                                      showChevron:YES
+                                                            theme:self.theme
+                                                           target:self
+                                                           action:@selector(sendTestNotification)];
+    UIView *notifyCard = [LCOrbitSettingsViews groupedCardWithRows:@[
+        notifySwitch, testNotifyRow
+    ] indent:16 theme:self.theme];
+    if (notifyCard) {
+        [self.stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"通知"
+                                                                       card:notifyCard
+                                                                      theme:self.theme]];
+    }
+
     UIControl *exportRow = [LCOrbitSettingsViews rowWithTitle:@"导出仓库源"
                                                         value:@"分享给其他人"
                                                        symbol:nil
@@ -418,8 +537,15 @@ static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
                                                         theme:self.theme
                                                        target:self
                                                        action:@selector(importSources)];
+    UIView *builtinSwitch = [LCOrbitSettingsViews switchRowWithTitle:@"内置源聚合"
+                                                                 isOn:[self builtinSourcesEnabled]
+                                                              enabled:YES
+                                                                  tag:403
+                                                                theme:self.theme
+                                                               target:self
+                                                               action:@selector(builtinSourcesToggled:)];
     UIView *sourceCard = [LCOrbitSettingsViews groupedCardWithRows:@[
-        exportRow, importRow
+        builtinSwitch, exportRow, importRow
     ] indent:16 theme:self.theme];
     if (sourceCard) {
         [self.stack addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"仓库源"

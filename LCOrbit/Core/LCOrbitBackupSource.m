@@ -76,7 +76,8 @@ static NSError *BSError(NSString *message) {
 
 + (NSURL *)newArchiveInFolder:(NSURL *)folder {
     if (!folder) return nil;
-    NSString *name = [NSString stringWithFormat:@"LCBackup-%@.zip", NSUUID.UUID.UUIDString];
+    // 前缀必须与 LCOrbitBackupWebDAV ArchiveName 的白名单一致，否则上传被判无效。
+    NSString *name = [NSString stringWithFormat:@"LCOrbitBackup-%@.zip", NSUUID.UUID.UUIDString];
     return [folder URLByAppendingPathComponent:name];
 }
 

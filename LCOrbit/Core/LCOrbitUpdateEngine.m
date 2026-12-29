@@ -4,6 +4,8 @@
 #import "LCOrbitHost.h"
 #import "LCOrbitBackupZip.h"
 #import "LCOrbitGitHub.h"
+#import "LCOrbitUpdateNotify.h"
+#import "LCOrbitLog.h"
 #import "LCOrbitStorage.h"
 #import <UIKit/UIKit.h>
 
@@ -14,6 +16,11 @@ static NSString *const kKeyInstalled = @"installedCache";
 static NSString *const kKeyInstalledAt = @"installedCacheAt";
 static NSString *const kKeyLastCheck = @"lastCheck";
 static NSString *const kKeyVersionMap = @"versionMap";
+static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
+/// 内置大源聚合开关（设置 → 仓库源），默认 YES，与 LCUC 的 kBuiltinSources 对齐。
+static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourcesEnabled";
+/// 用户停用的源地址（源管理里停用，停用项不参与检测）。
+static NSString *const kDisabledSourcesKey = @"LCFloatingMenu.disabledSources";
 
 static NSMutableDictionary<NSString *, NSDictionary *> *gUpdates;
 static NSArray<NSDictionary *> *gInstalled;
@@ -21,6 +28,8 @@ static NSDate *gInstalledAt;
 static NSRecursiveLock *gLock;
 static NSLock *gCheckLock;
 static BOOL gChecking;
+/// 本轮是后台轻量检测：只查源与已绑定 GitHub 仓库，失败整轮丢弃。
+static BOOL gLightCheck;
 
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : @{}; }
 static NSArray *Arr(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
@@ -181,6 +190,59 @@ static void SaveUpdates(NSDictionary *updates) {
     UpdateWrite(kKeyVersionMap, map);
 }
 
++ (NSInteger)autoCheckIntervalHours {
+    id v = [[LCOrbitStorage preferences] objectForKey:@"LCFloatingMenu.updateCheckIntervalHours"];
+    return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 6;
+}
+
++ (NSTimeInterval)lastAutoCheckBase {
+    NSTimeInterval last = [UpdateRead(kKeyLastCheck) doubleValue];
+    NSTimeInterval autoAt = [UpdateRead(@"lastAutoCheck") doubleValue];
+    NSTimeInterval attempt = [UpdateRead(@"lastAttempt") doubleValue];
+    return MAX(MAX(last, autoAt), attempt);
+}
+
++ (void)checkIfDueWithTrigger:(NSString *)trigger
+                     progress:(void (^)(NSInteger, NSInteger, NSString *))progress
+                   completion:(void (^)(NSDictionary *))completion {
+    NSInteger hours = [self autoCheckIntervalHours];
+    if (hours <= 0) { // 手动：自动入口一律不跑
+        if (completion) completion(@{@"skipped": @"manual"});
+        return;
+    }
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    NSTimeInterval last = [self lastAutoCheckBase];
+    if (last > 0 && last <= now && (now - last) < (NSTimeInterval)hours * 3600) {
+        if (completion) completion(@{@"skipped": @"interval"});
+        return;
+    }
+    @synchronized (self) {
+        if (gChecking) { if (completion) completion(@{@"skipped": @"busy"}); return; }
+        gChecking = YES;
+    }
+    UpdateWrite(@"lastAutoCheck", @(now));
+    UpdateWrite(@"lastAttempt", @(now));
+    [self checkForced:NO gitHubToken:@"" progress:progress completion:^(NSDictionary *summary) {
+        @synchronized (self) { gChecking = NO; }
+        if (completion) completion(summary);
+    }];
+}
+
++ (BOOL)checkLightWithCompletion:(void (^)(NSDictionary *))completion {
+    if (!LCOrbitModulesEnabled()) return NO;
+    @synchronized (self) {
+        if (gChecking) return NO;
+        gChecking = YES;
+    }
+    gLightCheck = YES;
+    [self checkForced:NO gitHubToken:@"" progress:nil completion:^(NSDictionary *summary) {
+        gLightCheck = NO;
+        @synchronized (self) { gChecking = NO; }
+        if (completion) completion(summary);
+    }];
+    return YES;
+}
+
 + (void)checkForced:(BOOL)force
         gitHubToken:(NSString *)token
            progress:(void (^)(NSInteger, NSInteger, NSString *))progress
@@ -261,6 +323,11 @@ static void SaveUpdates(NSDictionary *updates) {
             continue;
         }
         if (!repo.length) {
+            if (gLightCheck) {
+                // 轻量检测不做全网搜索。
+                @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
+                continue;
+            }
             // Unbound: search only when this app's candidate research is due.
             NSDictionary *candidate = Dict(Dict(UpdateRead(@"githubCandidates"))[bid]);
             if (bid.length && OrbitShouldResearchCandidate(candidate, NSDate.date.timeIntervalSince1970, force)) {
@@ -333,9 +400,11 @@ static void SaveUpdates(NSDictionary *updates) {
 
     // Local mode: IPAs and local AltSource JSON dropped into Documents.
     // Skips the same subtrees LCUC did (Data/Applications/plugin dirs/Tweaks).
-    [self scanLocalFilesInto:found apps:apps ignored:ignored];
+    // 轻量检测不扫本地 IPA。
+    if (!gLightCheck) [self scanLocalFilesInto:found apps:apps ignored:ignored];
 
     dispatch_group_notify(group, queue, ^{
+        NSDictionary *previousForNotify = self.updates;
         // Drop anything ignored or already superseded before publishing.
         NSMutableDictionary *next = [found mutableCopy];
         NSDictionary *previous = self.updates;
@@ -350,6 +419,11 @@ static void SaveUpdates(NSDictionary *updates) {
         } else {
             [next addEntriesFromDictionary:previous];
         }
+        if (gLightCheck && sourceFailed) {
+            // 轻量检测：任一渠道失败整轮丢弃，不动旧缓存与红点。
+            if (completion) completion(@{@"discarded": @"sourceFailed"});
+            return;
+        }
         @synchronized (self) {
             gUpdates = [next mutableCopy];
             SaveUpdates(next);
@@ -357,6 +431,16 @@ static void SaveUpdates(NSDictionary *updates) {
         NSString *now = [NSString stringWithFormat:@"%f", NSDate.date.timeIntervalSince1970];
         UpdateWrite(kKeyLastCheck, now);
         PostChange();
+        [LCOrbitUpdateNotify notifyNewUpdatesFrom:previousForNotify to:next];
+        // 检测诊断写进运行日志（设置 → 诊断日志 → 微珠运行日志可见）。
+        [LCOrbitLog appendEvent:@"update-check"
+                         details:@{@"apps": @(apps.count),
+                                   @"sources": @(sources.count),
+                                   @"scope": @(scope),
+                                   @"found": @(next.count),
+                                   @"sourceFailed": @(sourceFailed),
+                                   @"force": @(force)}
+                            kind:@"runtime"];
         if (progress) progress(total, total, @"完成");
         if (completion) completion(@{@"total": @(total), @"updated": @(next.count)});
     });
@@ -451,14 +535,62 @@ static void SaveUpdates(NSDictionary *updates) {
 }
 
 + (NSArray<NSURL *> *)sourceURLs {
-    NSArray *raw = [LCOrbitHost.hostDefaults arrayForKey:@"LCAltStoreSourceURLs"];
-    NSMutableArray<NSURL *> *out = [NSMutableArray array];
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    NSArray *raw = [LCOrbitHost.hostDefaults arrayForKey:kAltStoreSourceURLsKey];
     for (id item in raw) {
         if (![item isKindOfClass:NSString.class]) continue;
-        NSURL *url = [NSURL URLWithString:item];
+        NSString *value = [(NSString *)item stringByTrimmingCharactersInSet:
+                           NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (value.length && ![urls containsObject:value]) [urls addObject:value];
+    }
+    if (self.builtinSourcesEnabled) {
+        // 内置大源聚合：URL 取自 LCUpdateChecker AllSourceURLsImpl（LCUC 五个内置源），
+        // 大源覆盖面广，bundleId 精确匹配零误绑；设置里可关。
+        for (NSString *value in self.builtinSourceURLs) {
+            if (![urls containsObject:value]) [urls addObject:value];
+        }
+    }
+    for (NSString *value in self.disabledSourceURLs) {
+        [urls removeObject:value];
+    }
+    NSMutableArray<NSURL *> *out = [NSMutableArray array];
+    for (NSString *value in urls) {
+        NSURL *url = [NSURL URLWithString:value];
         if (url) [out addObject:url];
     }
     return out;
+}
+
+/// 内置五大源：与 LCUpdateChecker 的 kBuiltinSources 列表保持一致（SideStore Community /
+/// AltGallery / CyPwn / Quantum Source++ / WuXu）。
++ (NSArray<NSString *> *)builtinSourceURLs {
+    static NSArray<NSString *> *urls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        urls = @[@"https://community-apps.sidestore.io/sidecommunity.json",
+                 @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json",
+                 @"https://ipa.cypwn.xyz/cypwn.json",
+                 @"https://quarksources.github.io/quantumsource++.json",
+                 @"https://wuxu1.github.io/wuxu-complete-plus.json"];
+    });
+    return urls;
+}
+
+/// 内置大源聚合开关：未设置时默认 YES（与 LCUC 的 BuiltinSourcesOn 一致）。
++ (BOOL)builtinSourcesEnabled {
+    id value = [[LCOrbitStorage preferences] objectForKey:kBuiltinSourcesEnabledKey];
+    return [value respondsToSelector:@selector(boolValue)] ? [value boolValue] : YES;
+}
+
+/// 用户停用的源地址列表：停用项从合成结果里剔除。
++ (NSArray<NSString *> *)disabledSourceURLs {
+    NSArray *raw = [[LCOrbitStorage preferences] objectForKey:kDisabledSourcesKey];
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (id item in raw) {
+        if ([item isKindOfClass:NSString.class] && [(NSString *)item length]) [out addObject:item];
+    }
+    return [out copy];
 }
 
 + (NSDictionary *)latestVersionEntry:(NSArray *)versions app:(NSDictionary *)app {
