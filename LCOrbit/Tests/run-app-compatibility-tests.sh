@@ -27,7 +27,9 @@ for gate in ['activeWindow', 'isManagingWindows', 'isEnabled', 'visibleApps', 'l
 assert 'topInsetModeForBundle:' in page and 'guestTopInsetModeChanged:' in page
 assert '@"应用兼容性"' in menu and 'compatibilityPage:' in menu
 assert '@"compatibility":@"应用兼容性"' in menu
-assert 'action:@selector(openCompatibility)' in menu and 'action:@selector(pickGuestUIKitDiagnostics)' in page
+# 原型里应用管理页只有应用列表；Guest UIKit 诊断挂在诊断日志页，per-App 兼容性在 App 详情页。
+assert 'action:@selector(pickGuestUIKitDiagnostics)' in menu and 'action:@selector(pickGuestUIKitDiagnostics)' in page
+assert '@"应用兼容性"' in menu
 detail=(root/'LCOrbit/Core/LCOrbitAppDetailVC.m').read_text()
 assert '[LCOrbitHost guestIdentifier]' not in detail
 assert 'NSString *guestID = self.bundleID;' in detail and 'AppDetailString(self.app, @"path")' in detail

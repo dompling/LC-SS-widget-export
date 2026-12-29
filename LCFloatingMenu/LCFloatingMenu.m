@@ -2385,7 +2385,11 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
 - (CGFloat)orbHeight { return FMHandleFrameSize(FMOrbHandleMetrics(FMOrbHandleIsCapsule())).height; }
 - (CGRect)orbFrame {
     CGRect b=self.window.bounds;
-    CGFloat w=self.orbWidth,h=self.orbHeight;
+    // 宠物形态：悬浮对象就是宠物本身，尺寸取「宠物大小」设置（24–120），
+    // 而不是侧边栏胶囊的宽高，对齐 LCUpdateChecker 的桌面宠物尺寸逻辑。
+    BOOL petForm=LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead;
+    CGFloat w=petForm?(CGFloat)LCOrbitClampPetSize((NSInteger)lround(FloatPref(@"petSize",85))):self.orbWidth;
+    CGFloat h=petForm?w:self.orbHeight;
     CGFloat x=self.left?0:b.size.width-w;
     CGFloat top=MAX(25,self.window.safeAreaInsets.top+6);
     CGFloat bottom=MAX(24,self.window.safeAreaInsets.bottom+8);
@@ -2670,6 +2674,8 @@ static NSInteger FMUpdateIntervalHours(void) {
 
 - (void)scheduleOrbFade {
     [self.orbFadeTimer invalidate];
+    // 宠物形态的透明度/靠边隐藏由宠物状态机负责，不套用微珠的自动淡化。
+    if(LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) return;
     BOOL redEnabled=BoolPref(@"autoCheckUpdate",YES) && BoolPref(@"redBreathingLight",YES);
     BOOL redPulse=redEnabled && self.orbUpdateAvailable;
     if(!BoolPref(@"idleFade",YES) || redPulse) return;
@@ -2684,6 +2690,7 @@ static NSInteger FMUpdateIntervalHours(void) {
     self.orbFadeTimer=nil;
 }
 - (void)fadeOrb {
+    if(LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) return;
     BOOL redEnabled=BoolPref(@"autoCheckUpdate",YES) && BoolPref(@"redBreathingLight",YES);
     BOOL redPulse=redEnabled && self.orbUpdateAvailable;
     if(_morphActive || self.isOpen || !self.orb || self.orbFaded || redPulse) return;
@@ -2722,16 +2729,34 @@ static NSInteger FMUpdateIntervalHours(void) {
         }
     }
     self.orb=nil;
+    // 宠物形态（侧边栏选「宠物」）走 LCUpdateChecker 的桌面宠物逻辑：
+    // 宠物本身就是那个悬浮对象，不画胶囊外壳/侧栏把手/边线。
+    BOOL petForm=LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead;
     CGRect f=[self orbFrame];
     FMHitButton *button=[FMHitButton buttonWithType:UIButtonTypeCustom];
     button.tag=9200;
     button.docksLeft=self.left;
     button.frame=f;
+    UIView *bead=nil;
+    if(petForm) {
+        button.backgroundColor=UIColor.clearColor;
+        button.layer.shadowOpacity=0;
+        button.clipsToBounds=NO;
+        LCOrbitPetBeadView *pet=[[LCOrbitPetBeadView alloc] initWithFrame:button.bounds
+                                                                placement:LCOrbitPetPlacementBead];
+        pet.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        pet.onLeft=self.left;
+        pet.selfUpdateAvailable=self.orbUpdateAvailable;
+        [button addSubview:pet];
+        self.beadPet=pet;
+        self.beadPet.hidden=self.isOpen;
+        self.orbUpdateLine=nil;
+    } else {
     button.layer.shadowColor=FMAccent().CGColor;
     button.layer.shadowOpacity=.24;button.layer.shadowRadius=6;
     button.layer.shadowOffset=CGSizeMake(0,1);
     FMAddOrbBackdrop(button,self.left);
-    UIView *bead=[self glass:button.bounds radius:f.size.width*.5 strong:NO];
+    bead=[self glass:button.bounds radius:f.size.width*.5 strong:NO];
     FMApplySideNotch(bead,button.layer,self.left,YES,YES);
     FMAddOrbCapsule(bead,self.left);
     for(CALayer *layer in bead.layer.sublayers)
@@ -2741,29 +2766,35 @@ static NSInteger FMUpdateIntervalHours(void) {
     [button addSubview:bead];
     self.beadPet=[self addPetToBead:bead left:self.left];
     self.beadPet.hidden=self.isOpen;
-    UIView *line=FMOrbLine(button.bounds, self.left);
-    [bead addSubview:line];
-    self.orbUpdateLine=line;
+    UIView *orbLine=FMOrbLine(button.bounds, self.left);
+    [bead addSubview:orbLine];
+    self.orbUpdateLine=orbLine;
+    }
     BOOL redEnabled=BoolPref(@"autoCheckUpdate",YES) && BoolPref(@"redBreathingLight",YES);
     BOOL blueEnabled=BoolPref(@"blueBreathingLight",NO);
     BOOL redPulse = redEnabled && self.orbUpdateAvailable;
     BOOL bluePulse = blueEnabled && !redPulse;
-    if(redPulse || bluePulse) {
+    UIView *line=self.orbUpdateLine;
+    if((redPulse || bluePulse) && line) {
         FMApplyOrbLineAnimation(line, redPulse, bluePulse);
     }
     CGFloat alpha=BoolPref([@"override." stringByAppendingString:GuestID()],NO)?
         FloatPref([@"appAlpha." stringByAppendingString:GuestID()],FloatPref(@"idleAlpha",.72)):
         FloatPref(@"idleAlpha",.72);
-    self.orbNormalAlpha=Clamp(alpha,.25,1);
+    // 宠物形态的透明度由宠物自己的「靠边后透明度」状态机控制，外壳不参与淡化。
+    self.orbNormalAlpha=petForm?1.0:Clamp(alpha,.25,1);
     self.orbFaded=NO;
     button.alpha=self.isOpen?0:(redPulse?1:self.orbNormalAlpha);
     button.userInteractionEnabled=!self.isOpen;
     button.accessibilityElementsHidden=self.isOpen;
-    button.accessibilityLabel=@"LC 悬浮菜单";
-    button.accessibilityHint=@"轻触展开，拖动移动，长按进入菜单设置";
+    button.accessibilityLabel=petForm?@"LC 桌面宠物":@"LC 悬浮菜单";
+    button.accessibilityHint=petForm?@"轻触进入菜单设置，拖动移动":@"轻触展开，拖动移动，长按进入菜单设置";
     button.accessibilityTraits=UIAccessibilityTraitButton;
     [button addTarget:self action:@selector(wakeOrb) forControlEvents:UIControlEventTouchDown];
-    if(BoolPref([@"override." stringByAppendingString:GuestID()],NO) &&
+    if(petForm) {
+        // 宠物形态走 LCUpdateChecker 的桌面宠物行为：点宠物直接进设置。
+        [button addTarget:self action:@selector(petTapped:) forControlEvents:UIControlEventTouchUpInside];
+    } else if(BoolPref([@"override." stringByAppendingString:GuestID()],NO) &&
        BoolPref([@"doubleTap." stringByAppendingString:GuestID()],NO)) {
         UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggle)];
         tap.numberOfTapsRequired=2;[button addGestureRecognizer:tap];
@@ -2779,6 +2810,11 @@ static NSInteger FMUpdateIntervalHours(void) {
     [self.overlayView addSubview:button];
     self.orb=button;
     [self applyOrbUpdateIndicator];
+}
+- (void)petTapped:(id)sender {
+    FMHaptic(UIImpactFeedbackStyleLight,.4);
+    FMLog(@"settings-gesture",@"pet-tap");
+    [self openSettings];
 }
 - (void)hold:(UILongPressGestureRecognizer *)gesture {
     if(gesture.state!=UIGestureRecognizerStateBegan) return;
@@ -2894,7 +2930,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     // The rounded head, rather than the original docked capsule, supplies the fill while pulled.
     for(CALayer *layer in glass.layer.sublayers)
         if([layer.name isEqualToString:@"fm.orb.capsule"]) layer.opacity=1-Clamp(pull/(14*FMOrbScale()),0,1);
-    self.orbUpdateLine.hidden=pull>.01;
+    self.orbUpdateLine.hidden=pull>.01; // nil-safe: nil 消息发送不出事
     FMLayoutOrbBackdrop(self.orb,self.left);
     [self.orb viewWithTag:9204].alpha=1-Clamp(pull/(52*FMOrbScale())*1.6,0,1);
     [CATransaction commit];
@@ -2966,8 +3002,9 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         // opens the drawer once it is let go.
         BOOL capsule=FMOrbHandleIsCapsule();
         BOOL adaptive=[self usesAdaptiveDrawer];
-        _panUsesDroplet=!adaptive && !capsule && BoolPref(@"orbDropletPull",NO) && !UIAccessibilityIsReduceMotionEnabled();
-        _panUsesMorph=!adaptive && capsule && !UIAccessibilityIsReduceMotionEnabled();
+        BOOL petForm=LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead;
+        _panUsesDroplet=!petForm && !adaptive && !capsule && BoolPref(@"orbDropletPull",NO) && !UIAccessibilityIsReduceMotionEnabled();
+        _panUsesMorph=!petForm && !adaptive && capsule && !UIAccessibilityIsReduceMotionEnabled();
         [self.orb.layer removeAllAnimations];
         UIView *glass=[self.orb viewWithTag:9202];
         [glass.layer.mask removeAnimationForKey:@"fm.droplet.return"];
@@ -3020,9 +3057,11 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
             [self.orb viewWithTag:9204].alpha=0;
             // === 换位模式：自由平移，毫秒级跟手 ===
             CGFloat w=self.window.bounds.size.width,h=self.window.bounds.size.height;
+            BOOL petForm=LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead;
             // Off the wall the handle is a free pill: the capsule outline, in either style.
             FMHandleMetrics pill=FMOrbHandleMetrics(YES);
-            CGFloat orbW=FMHandleFrameSize(pill).width,orbH=FMHandleFrameSize(pill).height;
+            CGFloat orbW=petForm?(CGFloat)LCOrbitClampPetSize((NSInteger)lround(FloatPref(@"petSize",85))):FMHandleFrameSize(pill).width;
+            CGFloat orbH=petForm?orbW:FMHandleFrameSize(pill).height;
             UIEdgeInsets safe=self.window.safeAreaInsets;
             CGFloat minX=orbW*.5,maxX=MAX(minX,w-orbW*.5);
             CGFloat minY=MAX(60,safe.top+6)+orbH/2;
@@ -3030,20 +3069,22 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             self.orb.bounds=CGRectMake(0,0,orbW,orbH);
-            UIView *bead=[self.orb viewWithTag:9202];
-            bead.frame=self.orb.bounds;
-            FMApplyOrbOutline(self.orb,FMNotchFamilyPath(FMHandleNotchParams(pill,1,0,0)));
-            // Keep the raised fill aligned with the pill.
-            FMLayoutOrbCapsule(bead, self.left);
-            for(CALayer *layer in bead.layer.sublayers)
-                if([layer.name isEqualToString:@"fm.orb.capsule"]) layer.opacity=1;
-            self.orbUpdateLine.hidden=NO;
-            CGFloat scale=FMOrbScale();
-            CGFloat beadReach=FMOrbStyleValue(@"orbHandleReach")*scale;
-            CGFloat baseGap=!FMOrbHandleIsCapsule() ? FMOrbStyleValue(@"orbDropletBase")*scale : 0;
-            CGFloat centerX=self.left ? (baseGap + beadReach*.5) : (beadReach*.5);
-            self.orbUpdateLine.center=CGPointMake(centerX,orbH*.5);
-            [self.orb viewWithTag:9204].alpha=0;
+            if(!petForm) {
+                UIView *bead=[self.orb viewWithTag:9202];
+                bead.frame=self.orb.bounds;
+                FMApplyOrbOutline(self.orb,FMNotchFamilyPath(FMHandleNotchParams(pill,1,0,0)));
+                // Keep the raised fill aligned with the pill.
+                FMLayoutOrbCapsule(bead, self.left);
+                for(CALayer *layer in bead.layer.sublayers)
+                    if([layer.name isEqualToString:@"fm.orb.capsule"]) layer.opacity=1;
+                self.orbUpdateLine.hidden=NO;
+                CGFloat scale=FMOrbScale();
+                CGFloat beadReach=FMOrbStyleValue(@"orbHandleReach")*scale;
+                CGFloat baseGap=!FMOrbHandleIsCapsule() ? FMOrbStyleValue(@"orbDropletBase")*scale : 0;
+                CGFloat centerX=self.left ? (baseGap + beadReach*.5) : (beadReach*.5);
+                self.orbUpdateLine.center=CGPointMake(centerX,orbH*.5);
+                [self.orb viewWithTag:9204].alpha=0;
+            }
             [CATransaction commit];
             self.orb.center=CGPointMake(Clamp(p.x,minX,maxX),Clamp(p.y,minY,maxY));
             
@@ -5124,6 +5165,16 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     CGFloat w=frame.size.width,h=frame.size.height;
     UIView *body=[[UIView alloc] initWithFrame:frame];
     body.tag=9211;body.userInteractionEnabled=NO;
+    if(LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) {
+        // 宠物形态的预览：只画宠物本身，没有胶囊外壳。
+        LCOrbitPetBeadView *pet=[[LCOrbitPetBeadView alloc] initWithFrame:body.bounds
+                                                                placement:LCOrbitPetPlacementBead];
+        pet.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        pet.onLeft=left;
+        pet.selfUpdateAvailable=self.orbUpdateAvailable;
+        [body addSubview:pet];
+        return body;
+    }
     FMAddOrbBackdrop(body,left);
     UIView *glass=[self glass:body.bounds radius:w*.5 strong:NO];
     // The same accent shadow the real bead casts (the outline sets the shadow path).
@@ -5155,7 +5206,9 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     if(host.hidden) return;
     if(self.settingsWindow) host.frame=self.settingsWindow.bounds;
     for(UIView *view in [host.subviews copy]) [view removeFromSuperview];
-    CGFloat w=self.orbWidth,h=self.orbHeight;
+    BOOL petForm=LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead;
+    CGFloat w=petForm?(CGFloat)LCOrbitClampPetSize((NSInteger)lround(FloatPref(@"petSize",85))):self.orbWidth;
+    CGFloat h=petForm?w:self.orbHeight;
     CGFloat position=Clamp(FloatPref(@"orbY",self.orbY>0?self.orbY:.5),.1,.9);
     CGFloat y=Clamp(host.bounds.size.height*position-h*.5,0,MAX(0,host.bounds.size.height-h));
     BOOL left=BoolPref(@"onLeft",self.left);
@@ -5366,12 +5419,9 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     } else if([category isEqualToString:@"compatibility"]) {
         [self compatibilityPage:s];
     } else if([category isEqualToString:@"apps"]) {
-        UIControl *compat=[LCOrbitSettingsViews rowWithTitle:@"应用兼容性"
-            value:nil symbol:@"rectangle.inset.filled" badgeColor:theme.accent
-            destructive:NO showChevron:YES theme:theme target:self action:@selector(openCompatibility)];
-        [s addArrangedSubview:FMCreateGroupedCard(@[compat],58)];
+        // 应用管理页只放应用列表（右上角图标进更新设置），按原型对齐：
+        // 兼容性分段已在 App 详情页，perAppPage 的独立设置也在详情页。
         [self managePage:s];
-        if(FMHostUI()) [self perAppPage:s];
     } else {
         UIControl *runLogs=[LCOrbitSettingsViews rowWithTitle:@"微珠运行日志"
                                                         value:nil
@@ -5385,7 +5435,14 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
                                                      badgeColor:[UIColor colorWithRed:88/255.0 green:86/255.0 blue:214/255.0 alpha:1]
                                                     destructive:NO showChevron:YES theme:theme
                                                          target:self action:@selector(openTweakLogs)];
-        UIView *logCard=FMCreateGroupedCard(@[runLogs,tweakLogs],58);
+        // Guest UIKit 诊断入口（原应用兼容性页折叠后唯一需要的全局项）保留在诊断日志页；
+        // 每个 App 的兼容性启动方式已经在 App 详情页里，应用管理页按原型只放应用列表。
+        UIControl *guestDiag=[LCOrbitSettingsViews rowWithTitle:@"Guest UIKit 诊断"
+                                                           value:LCOrbitGuestDiagnosticsLabel([LCOrbitGuestUIKitDiagnostics isEnabled])
+                                                          symbol:nil badgeColor:nil
+                                                     destructive:NO showChevron:YES theme:theme
+                                                          target:self action:@selector(pickGuestUIKitDiagnostics)];
+        UIView *logCard=FMCreateGroupedCard(@[runLogs,tweakLogs,guestDiag],58);
         if(logCard) [s addArrangedSubview:logCard];
     }
 }
