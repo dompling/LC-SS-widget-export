@@ -426,6 +426,34 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             return true
         }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("LCOrbit.InstallRequest"))) { note in
+            guard let ticket = note.object as? NSMutableDictionary, ticket["status"] == nil,
+                  let file = ticket["file"] as? URL, file.isFileURL,
+                  file.deletingLastPathComponent().resolvingSymlinksInPath() == FileManager.default.temporaryDirectory.resolvingSymlinksInPath(),
+                  file.lastPathComponent.hasPrefix("LCOrbit-"), file.pathExtension == "ipa",
+                  let target = ticket["target"] as? String, !target.isEmpty else { return }
+            guard !installprogressVisible, sharedModel.multiLCStatus != 2 else {
+                ticket["status"] = "busy"
+                return
+            }
+            ticket["status"] = "accepted"
+            installprogressVisible = true
+            Task { @MainActor in
+                defer {
+                    installprogressVisible = false
+                    try? FileManager.default.removeItem(at: file)
+                    NotificationCenter.default.post(name: Notification.Name("LCOrbit.InstallResult"), object: ticket)
+                }
+                do {
+                    try await installIpaFile(file, orbit: ticket)
+                    if ticket["status"] as? String == "accepted" { ticket["status"] = "cancelled" }
+                } catch {
+                    ticket["status"] = "failed"
+                    errorInfo = error.localizedDescription
+                    errorShow = true
+                }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
             if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
                 Task { await installFromUrl(urlStr: installUrl.absoluteString) }
@@ -587,7 +615,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         extract(path, destination, progress)
     }
     
-    func installIpaFile(_ url:URL) async throws {
+    func installIpaFile(_ url:URL, orbit: NSMutableDictionary? = nil) async throws {
         let fm = FileManager()
         
         let installProgress = Progress.discreteProgress(totalUnitCount: 100)
@@ -629,10 +657,33 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
         var appRelativePath = "\(newAppInfo.bundleIdentifier()!.sanitizeNonACSII()).app"
         var outputFolder = LCPath.bundlePath.appendingPathComponent(appRelativePath)
+        var rollback: URL?
+        var installed = false
+        var moved = false
+        defer {
+            if let original = rollback {
+                if installed {
+                    try? fm.removeItem(at: original)
+                } else {
+                    do {
+                        if moved { try fm.removeItem(at: outputFolder) }
+                        try fm.moveItem(at: original, to: outputFolder)
+                    } catch {
+                        errorInfo = "恢复原应用失败，原包保留在 " + original.path
+                        errorShow = true
+                    }
+                }
+            }
+        }
         var appToReplace : LCAppModel? = nil
         // Folder exist! show alert for user to choose which bundle to replace
         var sameBundleIdApp = sharedModel.apps.filter { app in
             return app.appInfo.bundleIdentifier()! == newAppInfo.bundleIdentifier()
+        }
+        if let orbit {
+            guard orbit["cancelled"] == nil, sameBundleIdApp.count == 1,
+                  let targetApp = sameBundleIdApp.first, !targetApp.uiIsHidden, !targetApp.appInfo.isLocked,
+                  newAppInfo.bundleIdentifier() == orbit["bundle"] as? String else { return }
         }
         if sameBundleIdApp.count == 0 {
             sameBundleIdApp = sharedModel.hiddenApps.filter { app in
@@ -659,7 +710,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         if fm.fileExists(atPath: outputFolder.path) || sameBundleIdApp.count > 0 {
             appRelativePath = "\(newAppInfo.bundleIdentifier()!)_\(Int(CFAbsoluteTimeGetCurrent())).app"
             
-            self.installOptions = [AppReplaceOption(isReplace: false, nameOfFolderToInstall: appRelativePath)]
+            self.installOptions = orbit == nil ? [AppReplaceOption(isReplace: false, nameOfFolderToInstall: appRelativePath)] : []
             
             for app in sameBundleIdApp {
                 self.installOptions.append(AppReplaceOption(isReplace: true, nameOfFolderToInstall: app.appInfo.relativeBundlePath, appToReplace: app))
@@ -679,12 +730,24 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             appRelativePath = installOptionChosen.nameOfFolderToInstall
             appToReplace = installOptionChosen.appToReplace
-            if installOptionChosen.isReplace {
+            if let orbit {
+                guard orbit["cancelled"] == nil, installOptionChosen.isReplace,
+                      let expected = orbit["target"] as? String,
+                      outputFolder.resolvingSymlinksInPath().path == URL(fileURLWithPath: expected).resolvingSymlinksInPath().path,
+                      let before = orbit["inode"] as? NSNumber,
+                      try fm.attributesOfItem(atPath: outputFolder.path)[.systemFileNumber] as? NSNumber == before
+                else { return }
+                let previous = outputFolder.deletingLastPathComponent().appendingPathComponent(".lcorbit-" + UUID().uuidString)
+                try fm.moveItem(at: outputFolder, to: previous)
+                rollback = previous
+            } else if installOptionChosen.isReplace {
                 try fm.removeItem(at: outputFolder)
             }
         }
+        if orbit != nil && rollback == nil { return }
         // Move it!
         try fm.moveItem(at: appFolderPath, to: outputFolder)
+        moved = true
         let finalNewApp = LCAppInfo(bundlePath: outputFolder.path)
         finalNewApp?.relativeBundlePath = appRelativePath
         
@@ -720,6 +783,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             errorShow = true
         }
         
+        if let orbit {
+            guard orbit["cancelled"] == nil else { return }
+            guard signSuccess else { throw signError ?? "应用签名失败" }
+        }
         if let appToReplace {
             // copy previous configration to new app
             finalNewApp.autoSaveDisabled = true
@@ -751,6 +818,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             finalNewApp.spoofSDKVersion = true
         }
         finalNewApp.installationDate = Date.now
+        if let orbit {
+            guard let plist = NSDictionary(contentsOf: outputFolder.appendingPathComponent("Info.plist")),
+                  finalNewApp.bundleIdentifier() == orbit["bundle"] as? String,
+                  (plist["CFBundleShortVersionString"] ?? plist["CFBundleVersion"]) as? String == orbit["version"] as? String,
+                  (plist["CFBundleVersion"] as? String ?? "") == orbit["build"] as? String else {
+                throw "安装结果与下载包不一致"
+            }
+            installed = true
+            orbit["status"] = "installed"
+        }
         
         DispatchQueue.main.async {
             if let appToReplace {

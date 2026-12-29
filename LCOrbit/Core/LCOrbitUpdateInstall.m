@@ -7,153 +7,175 @@
 #import "LCOrbitUpdateBadge.h"
 #import <UIKit/UIKit.h>
 
+#import "LCOrbitLog.h"
+
 static LCOrbitUpdateQueue *gQueue;
 static LCOrbitUpdateInstallDownload *gDownload;
-static NSString *gActiveBundle;
-static BOOL gBatch;
+static NSMutableDictionary *gTicket;
+static id gObserver;
 static NSUInteger gGeneration;
 
-static NSDictionary *IDict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : @{}; }
-static NSArray *IArr(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
-static NSString *IStr(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
+static NSString *IStr(id value) { return [value isKindOfClass:NSString.class] ? value : nil; }
 
 static void IPost(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        LCOrbitRefreshUpdateBadges();
-    });
-}
-
-static void IHandToLC(NSURL *file) {
-    if (!file) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSURLComponents *parts = [NSURLComponents componentsWithString:@"livecontainer://install"];
-        parts.queryItems = @[[NSURLQueryItem queryItemWithName:@"url" value:file.absoluteString]];
-        if (parts.URL) {
-            [UIApplication.sharedApplication openURL:parts.URL options:@{} completionHandler:^(BOOL ok) {
-                if (!ok) {
-                    [NSNotificationCenter.defaultCenter postNotificationName:@"InstallAppNotification"
-                                                                      object:@{@"url": file}];
-                }
-            }];
-        }
-        // After handing to LC, re-check the installed version a few times so an
-        // overwrite install clears the badge without waiting for the next scan.
-        for (NSNumber *sec in @[@5, @15, @30]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sec.doubleValue * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ [LCOrbitUpdateEngine revalidate]; });
-        }
-    });
-}
-
-static NSURL *IDownloadFile(NSString *bundleID) {
-    NSString *name = [NSString stringWithFormat:@"LCOrbit-%@.ipa",
-                      [bundleID stringByReplacingOccurrencesOfString:@"/" withString:@"_"]];
-    return [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:name];
+    dispatch_async(dispatch_get_main_queue(), ^{ LCOrbitRefreshUpdateBadges(); });
 }
 
 @interface LCOrbitUpdateInstall ()
 + (void)startNext;
-+ (void)finishActive:(BOOL)success;
 @end
 
 @implementation LCOrbitUpdateInstall
 
-+ (BOOL)busy {
-    @synchronized (self) { return gQueue != nil; }
-}
++ (BOOL)busy { return gQueue != nil; }
 
 + (LCOrbitUpdateProgress *)progressForBundle:(NSString *)bundleID {
-    if (!bundleID.length) return nil;
-    @synchronized (self) { return gQueue.progressByBundleID[bundleID]; }
+    return bundleID.length ? gQueue.progressByBundleID[bundleID] : nil;
+}
+
++ (void)clearActive {
+    ++gGeneration;
+    if (gObserver) [NSNotificationCenter.defaultCenter removeObserver:gObserver];
+    gObserver = nil;
+    gTicket = nil;
+    [gDownload cancel];
+    gDownload = nil;
+}
+
++ (void)stop:(NSString *)reason {
+    gTicket[@"cancelled"] = @YES;
+    [self clearActive];
+    [gQueue cancel];
+    gQueue = nil;
+    [LCOrbitLog appendEvent:@"install-stopped" details:reason kind:@"runtime"];
+    IPost();
+}
+
++ (void)finish:(NSString *)status {
+    BOOL success = [status isEqual:@"installed"];
+    [self clearActive];
+    LCOrbitUpdateQueue *queue = gQueue;
+    [queue finishCurrentWithSuccess:success];
+    [LCOrbitLog appendEvent:@"install-result" details:status kind:@"runtime"];
+    if (!queue.current) gQueue = nil;
+    else dispatch_async(dispatch_get_main_queue(), ^{
+        if (gQueue == queue) [self startNext];
+    });
+    IPost();
+}
+
++ (void)begin:(NSArray *)items {
+    if (gQueue || !items.count || !LCOrbitModulesEnabled()) return;
+    LCOrbitUpdateQueue *queue = [[LCOrbitUpdateQueue alloc] initWithUpdates:items
+        installedApps:LCOrbitUpdateEngine.installedApps];
+    if (!queue.current) return;
+    gQueue = queue;
+    [self startNext];
 }
 
 + (void)toggleBatch:(UINavigationBar *)bar {
-    (void)bar;
-    @synchronized (self) {
-        if (gQueue) {
-            [gQueue cancel];
-            [gDownload cancel];
-            gDownload = nil;
-            gQueue = nil;
-            gActiveBundle = nil;
-            IPost();
-            return;
-        }
-    }
-    NSArray *updates = LCOrbitUpdateEngine.updates.allValues;
-    NSArray *apps = LCOrbitUpdateEngine.installedApps;
-    if (!updates.count) return;
-    LCOrbitUpdateQueue *queue = [[LCOrbitUpdateQueue alloc] initWithUpdates:updates installedApps:apps];
-    if (!queue.current) { IPost(); return; }
-    @synchronized (self) { gQueue = queue; gBatch = YES; }
-    [self startNext];
-    IPost();
+    if (gQueue) { [self stop:@"cancelled"]; return; }
+    [self begin:LCOrbitUpdateEngine.updates.allValues];
 }
 
 + (void)installBundle:(NSString *)bundleID presenter:(UIViewController *)presenter {
-    (void)presenter;
     if (!bundleID.length) return;
     NSDictionary *update = LCOrbitUpdateEngine.updates[bundleID];
-    if (!update) return;
-    NSArray *apps = LCOrbitUpdateEngine.installedApps;
-    LCOrbitUpdateQueue *queue = [[LCOrbitUpdateQueue alloc] initWithUpdates:@[update] installedApps:apps];
-    if (!queue.current) return;
-    @synchronized (self) { gQueue = queue; gBatch = NO; }
-    [self startNext];
+    if (update) [self begin:@[update]];
+}
+
++ (void)handOff:(NSURL *)file package:(NSDictionary *)package generation:(NSUInteger)generation {
+    NSFileManager *files = NSFileManager.defaultManager;
+    if (generation != gGeneration) { [files removeItemAtURL:file error:NULL]; return; }
+    NSDictionary *update = gQueue.current;
+    NSString *bundle = update[@"bundleId"];
+    NSString *folder = OrbitUniqueTarget(LCOrbitUpdateEngine.installedApps, bundle);
+    NSDictionary *original = folder ? [files attributesOfItemAtPath:folder error:NULL] : nil;
+    NSString *version = OrbitPackageVersion(package);
+    NSDictionary *local = folder ? [NSDictionary dictionaryWithContentsOfFile:
+        [folder stringByAppendingPathComponent:@"Info.plist"]] : nil;
+    if (!LCOrbitModulesEnabled() || !original[NSFileSystemFileNumber] ||
+        ![OrbitPackageVersion(local) isEqual:update[@"localVersion"]] ||
+        ![package[@"CFBundleIdentifier"] isEqual:bundle] || !version.length ||
+        OrbitVMCompareVersions(version, update[@"latestVersion"]) != NSOrderedSame ||
+        [LCOrbitUpdateBinding isIgnored:bundle version:update[@"latestVersion"]]) {
+        [files removeItemAtURL:file error:NULL];
+        [self finish:@"invalid-package-or-target"];
+        return;
+    }
+    LCOrbitUpdateProgress *meter = gQueue.progressByBundleID[bundle];
+    if (![meter advance:LCOrbitUpdateReady] || ![meter advance:LCOrbitUpdateInstalling]) {
+        [files removeItemAtURL:file error:NULL];
+        [self stop:@"invalid-transition"];
+        return;
+    }
+    NSDate *start = NSDate.date;
+    NSMutableDictionary *ticket = [@{@"file":file, @"target":folder, @"bundle":bundle,
+        @"version":version, @"build":IStr(package[@"CFBundleVersion"]) ?: @"",
+        @"inode":original[NSFileSystemFileNumber]} mutableCopy];
+    gTicket = ticket;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    gObserver = [center addObserverForName:@"LCOrbit.InstallResult" object:ticket
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        if (generation != gGeneration || ticket != gTicket) return;
+        NSString *status = ticket[@"status"];
+        if ([status isEqual:@"cancelled"]) { [self stop:status]; return; }
+        if (![status isEqual:@"installed"]) { [self finish:@"failed"]; return; }
+        NSString *target = OrbitUniqueTarget(LCOrbitUpdateEngine.installedApps, bundle);
+        NSDictionary *installed = [NSDictionary dictionaryWithContentsOfFile:
+            [folder stringByAppendingPathComponent:@"Info.plist"]];
+        NSDictionary *attributes = [files attributesOfItemAtPath:folder error:NULL];
+        BOOL replaced = OrbitInstallVerified(package, installed, original[NSFileSystemFileNumber],
+            attributes[NSFileSystemFileNumber], start, attributes[NSFileModificationDate]);
+        BOOL verified = LCOrbitGridVerified([target isEqual:folder],
+            [OrbitPackageVersion(installed) isEqual:version],
+            [(installed[@"CFBundleVersion"] ?: @"") isEqual:ticket[@"build"]], replaced);
+        if (verified) [LCOrbitUpdateEngine recordInstalledUpdate:update info:installed];
+        [LCOrbitUpdateEngine revalidate];
+        [self finish:verified ? @"installed" : @"verification-failed"];
+    }];
+    [center postNotificationName:@"LCOrbit.InstallRequest" object:ticket];
+    if (![ticket[@"status"] isEqual:@"accepted"]) {
+        [files removeItemAtURL:file error:NULL];
+        [self stop:ticket[@"status"] ?: @"host-unavailable"];
+        return;
+    }
     IPost();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 600 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (generation == gGeneration) [self stop:@"timeout"];
+    });
 }
 
 + (void)startNext {
-    LCOrbitUpdateQueue *queue;
-    @synchronized (self) { queue = gQueue; }
-    NSDictionary *current = queue.current;
-    if (!current) {
-        @synchronized (self) { gQueue = nil; gActiveBundle = nil; }
-        IPost();
-        return;
-    }
-    NSString *bid = IStr(current[@"bundleId"]);
-    NSString *urlString = IStr(current[@"downloadURL"]);
-    if (!bid.length || !urlString.length) { [self finishActive:NO]; return; }
-    NSURL *url = [NSURL URLWithString:urlString];
-    if (!url) { [self finishActive:NO]; return; }
-    NSUInteger generation;
-    @synchronized (self) { gActiveBundle = bid; generation = ++gGeneration; }
-    LCOrbitUpdateProgress *meter = queue.progressByBundleID[bid];
-    [meter advance:LCOrbitUpdateDownloading];
+    NSDictionary *current = gQueue.current;
+    NSString *bundle = current[@"bundleId"];
+    NSURL *url = [NSURL URLWithString:IStr(current[@"downloadURL"]) ?: @""];
+    if (!url || !bundle.length) { [self stop:@"invalid-update"]; return; }
+    LCOrbitUpdateProgress *meter = gQueue.progressByBundleID[bundle];
+    if (![meter advance:LCOrbitUpdateDownloading]) { [self stop:@"invalid-transition"]; return; }
+    NSUInteger generation = ++gGeneration;
+    gDownload = [LCOrbitUpdateInstallDownload new];
     IPost();
-    LCOrbitUpdateInstallDownload *download = [LCOrbitUpdateInstallDownload new];
-    @synchronized (self) { gDownload = download; }
-    [download start:url progress:^(double fraction) {
-        @synchronized (self) { if (generation != gGeneration) return; }
-        @synchronized (self) { [meter written:(int64_t)(fraction * 1000000) expected:1000000]; }
+    __block NSTimeInterval lastRefresh = 0;
+    [gDownload start:url progress:^(double fraction) {
+        if (generation != gGeneration) return;
+        [meter written:(int64_t)(fraction * 1000000) expected:1000000];
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (now - lastRefresh >= 0.15 || fraction >= 1) { lastRefresh = now; IPost(); }
     } completion:^(NSURL *file, NSString *error) {
-        BOOL current;
-        @synchronized (self) {
-            current = (generation == gGeneration);
-            if (current) gDownload = nil;
+        if (generation != gGeneration) {
+            if (file) [NSFileManager.defaultManager removeItemAtURL:file error:NULL];
+            return;
         }
-        if (!current) return;
-        if (!file || error.length) { [self finishActive:NO]; return; }
-        [meter advance:LCOrbitUpdateReady];
-        IPost();
-        IHandToLC(file);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [meter advance:LCOrbitUpdateSucceeded];
-            [self finishActive:YES];
+        gDownload = nil;
+        if (!file || error.length) { [self finish:@"download-failed"]; return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSDictionary *package = [LCOrbitUpdateEngine ipaInfoAtPath:file.path];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self handOff:file package:package generation:generation];
+            });
         });
     }];
-}
-
-+ (void)finishActive:(BOOL)success {
-    LCOrbitUpdateQueue *queue;
-    @synchronized (self) { queue = gQueue; }
-    if (!queue) return;
-    [queue finishCurrentWithSuccess:success];
-    IPost();
-    if (queue.current) dispatch_async(dispatch_get_main_queue(), ^{ [self startNext]; });
-    else { @synchronized (self) { gQueue = nil; gActiveBundle = nil; } IPost(); }
 }
 
 @end

@@ -12,9 +12,9 @@ static inline NSString *OrbitUniqueTarget(NSArray<NSDictionary *> *apps, NSStrin
     NSString *target = nil;
     if (!bundle.length) return nil;
     for (NSDictionary *app in apps) {
-        if (![app[@"bundle"] isEqual:bundle]) continue;
+        if (![app[@"bundleId"] isEqual:bundle]) continue;
         NSString *folder = app[@"folder"];
-        if (target || [app[@"hidden"] boolValue] || [app[@"locked"] boolValue] ||
+        if (target || [app[@"isHidden"] boolValue] || [app[@"isLocked"] boolValue] ||
             [app[@"builtin"] boolValue] || ![folder.pathExtension isEqual:@"app"] ||
             [NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:folder error:NULL]) return nil;
         target = folder;

@@ -95,16 +95,20 @@ BOOL LCOrbitGridVerified(BOOL identity, BOOL version, BOOL build, BOOL replaced)
     if (!self.current) return;
     LCOrbitUpdateProgress *meter = _progressByBundleID[self.current[@"bundleId"]];
     LCOrbitUpdateStage terminal = success ? LCOrbitUpdateSucceeded : LCOrbitUpdateFailed;
-    if (meter.stage != terminal && ![meter advance:terminal]) return;
+    if (meter.stage != terminal && ![meter advance:terminal]) {
+        [self cancel];
+        return;
+    }
     if (success) _succeeded++; else _failed++;
     _index = _cancelled ? _items.count : _index + 1;
 }
 
 - (void)cancel {
     _cancelled = YES;
-    BOOL installing = self.current && _progressByBundleID[self.current[@"bundleId"]].stage == LCOrbitUpdateInstalling;
-    for (NSUInteger index = _index + installing; index < _items.count; index++)
-        [_progressByBundleID[_items[index][@"bundleId"]] advance:LCOrbitUpdateFailed];
-    if (!installing) _index = _items.count;
+    for (NSUInteger index = _index; index < _items.count; index++) {
+        LCOrbitUpdateProgress *meter = _progressByBundleID[_items[index][@"bundleId"]];
+        if (meter.showsMask && ![meter advance:LCOrbitUpdateFailed]) break;
+    }
+    _index = _items.count;
 }
 @end

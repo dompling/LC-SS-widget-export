@@ -47,6 +47,7 @@ python3 "$ROOT/LCOrbit/Tests/check-host-gestures.py"
 sh "$ROOT/LCOrbit/Tests/run-settings-reorg-tests.sh"
 sh "$ROOT/LCOrbit/Tests/run-pet-tests.sh"
 sh "$ROOT/LCOrbit/Tests/run-backup-tests.sh"
+sh "$ROOT/LCOrbit/Tests/run-update-engine-tests.sh"
 mkdir -p "$(dirname "$OUT")"
 xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -fobjc-arc -O2 \
     -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore \

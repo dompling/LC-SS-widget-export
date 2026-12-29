@@ -1,13 +1,10 @@
 #import "LCOrbitUpdateEngineInternal.h"
-#import "LCOrbitUpdateInstall.h"
-#import "LCOrbitGuestService.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitBackupZip.h"
 #import "LCOrbitGitHub.h"
 #import "LCOrbitUpdateNotify.h"
 #import "LCOrbitLog.h"
 #import "LCOrbitStorage.h"
-#import <UIKit/UIKit.h>
 
 NSString *const LCOrbitUpdatesDidChangeNotification = @"LCOrbitUpdatesDidChangeNotification";
 
@@ -23,10 +20,6 @@ static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourc
 static NSString *const kDisabledSourcesKey = @"LCFloatingMenu.disabledSources";
 
 static NSMutableDictionary<NSString *, NSDictionary *> *gUpdates;
-static NSArray<NSDictionary *> *gInstalled;
-static NSDate *gInstalledAt;
-static NSRecursiveLock *gLock;
-static NSLock *gCheckLock;
 static BOOL gChecking;
 /// 本轮是后台轻量检测：只查源与已绑定 GitHub 仓库，失败整轮丢弃。
 static BOOL gLightCheck;
@@ -72,16 +65,6 @@ static void SaveUpdates(NSDictionary *updates) {
 }
 
 + (NSArray<NSDictionary *> *)installedApps {
-    static NSLock *scanLock;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ scanLock = [NSLock new]; });
-    [scanLock lock];
-    NSDate *now = NSDate.date;
-    if (gInstalled && gInstalledAt && [now timeIntervalSinceDate:gInstalledAt] < 8.0) {
-        NSArray *cached = gInstalled;
-        [scanLock unlock];
-        return cached;
-    }
     NSMutableArray<NSDictionary *> *apps = [NSMutableArray array];
     NSMutableArray<NSString *> *dirs = [NSMutableArray array];
     NSString *docs = UpdateDocs();
@@ -89,7 +72,6 @@ static void SaveUpdates(NSDictionary *updates) {
     NSString *group = [LCOrbitHost appGroupPath];
     if (group.length) [dirs addObject:[group stringByAppendingPathComponent:@"LiveContainer/Applications"]];
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSMutableSet *seen = [NSMutableSet set];
     for (NSString *dir in dirs) {
         NSArray *names = [fm contentsOfDirectoryAtPath:dir error:NULL];
         for (NSString *name in names ?: @[]) {
@@ -103,8 +85,7 @@ static void SaveUpdates(NSDictionary *updates) {
             NSString *ver = Str(info[@"CFBundleShortVersionString"]) ?: Str(info[@"CFBundleVersion"]);
             NSString *build = Str(info[@"CFBundleVersion"]) ?: @"";
             NSString *disp = Str(info[@"CFBundleDisplayName"]) ?: Str(info[@"CFBundleName"]) ?: name.stringByDeletingPathExtension;
-            if (!bid.length || !ver.length || [seen containsObject:bid]) continue;
-            [seen addObject:bid];
+            if (!bid.length || !ver.length) continue;
             NSDate *mtime = [fm attributesOfItemAtPath:path error:NULL][NSFileModificationDate];
             [apps addObject:@{@"bundleId": bid, @"cfBundleId": cfBid ?: bid, @"version": ver, @"build": build,
                               @"name": disp, @"folder": path,
@@ -113,10 +94,7 @@ static void SaveUpdates(NSDictionary *updates) {
                               @"mtime": @(mtime ? mtime.timeIntervalSince1970 : 0)}];
         }
     }
-    gInstalled = [apps copy];
-    gInstalledAt = now;
-    [scanLock unlock];
-    return gInstalled;
+    return apps.copy;
 }
 
 + (NSDictionary<NSString *, NSDictionary *> *)updates {
@@ -165,15 +143,19 @@ static void SaveUpdates(NSDictionary *updates) {
     if (!path.length) return @{};
     LCOrbitBackupZipReader *reader = [LCOrbitBackupZipReader readerWithPath:path];
     if (!reader) return @{};
+    NSDictionary *main = nil;
     for (LCOrbitBackupZipEntry *entry in reader.entries) {
-        if (![entry.name hasSuffix:@"/Info.plist"]) continue;
-        if (![entry.name hasPrefix:@"Payload/"]) continue;
+        NSArray<NSString *> *parts = [entry.name componentsSeparatedByString:@"/"];
+        if (parts.count != 3 || ![parts.firstObject isEqual:@"Payload"] ||
+            ![parts[1] hasSuffix:@".app"] || ![parts.lastObject isEqual:@"Info.plist"]) continue;
+        if (main) return @{};
         NSData *data = [reader dataForEntry:entry maxSize:2 * 1024 * 1024];
-        if (!data.length) continue;
+        if (!data.length) return @{};
         id plist = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
-        if ([plist isKindOfClass:NSDictionary.class]) return plist;
+        if (![plist isKindOfClass:NSDictionary.class]) return @{};
+        main = plist;
     }
-    return @{};
+    return main ?: @{};
 }
 
 + (void)recordInstalledUpdate:(NSDictionary *)update info:(NSDictionary *)info {
@@ -500,10 +482,9 @@ static void SaveUpdates(NSDictionary *updates) {
             NSString *ver = Str(info[@"CFBundleShortVersionString"]) ?: Str(info[@"CFBundleVersion"]);
             NSDictionary *local = bid ? byBid[bid] : nil;
             if (local && ver.length) {
-                NSString *fn = relative.lastPathComponent.stringByDeletingPathExtension;
                 NSString *notes = [NSString stringWithFormat:@"本地文件 %@ 里有更新版本。", relative.lastPathComponent];
                 [self considerLocal:found ignored:ignored app:local newVersion:ver
-                            srcName:@"本地 IPA" srcURL:full dl:full notes:notes];
+                            srcName:@"本地 IPA" srcURL:full dl:[NSURL fileURLWithPath:full].absoluteString notes:notes];
             }
         } else {
             NSDictionary *attrs = [fm attributesOfItemAtPath:full error:NULL];
