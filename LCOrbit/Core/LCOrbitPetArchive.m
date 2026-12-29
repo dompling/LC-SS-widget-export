@@ -1,6 +1,7 @@
 #import "LCOrbitPetArchive.h"
 #import "LCOrbitPetSvg.h"
 #import "LCOrbitStorage.h"
+#import <objc/message.h>
 #import <ImageIO/ImageIO.h>
 #import <compression.h>
 #import <sys/stat.h>
@@ -134,6 +135,17 @@ static LCOrbitInstalledPet *BuildClawdInstalledPet(NSData *jsonData, NSString *f
 @implementation LCOrbitPetStore
 
 + (NSString *)defaultStorageDirectory {
+    // 默认目录：LiveContainer/Pets（app group 下的 LiveContainer 目录）。
+    // 直接用 NSUserDefaults.lcAppGroupPath（与 LCOrbitHost appGroupPath 同一个 host 钩子），
+    // 避免宠物测试（只链 Foundation）多一个链接依赖。
+    NSString *group = nil;
+    SEL groupSel = NSSelectorFromString(@"lcAppGroupPath");
+    if ([NSUserDefaults respondsToSelector:groupSel]) {
+        id value = ((id(*)(id,SEL))objc_msgSend)(NSUserDefaults.class, groupSel);
+        if ([value isKindOfClass:NSString.class]) group = value;
+    }
+    if (group.length) return [[group stringByAppendingPathComponent:@"LiveContainer"] stringByAppendingPathComponent:@"Pets"];
+    // 回退：没有 app group（老版本/测试环境）时沿用旧位置。
     NSString *root = [LCOrbitStorage rootPath];
     if (!root.length) root = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/LCOrbit"];
     return [root stringByAppendingPathComponent:@"Pets"];

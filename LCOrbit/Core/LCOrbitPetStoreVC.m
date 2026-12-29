@@ -103,6 +103,7 @@ static UIImage *DownscaledPreviewImage(NSData *data, CGFloat maxPx) {
 @property(nonatomic,strong) UIProgressView *progressView;
 @property(nonatomic,strong) UICollectionView *collectionView;
 @property(nonatomic,strong) UIActivityIndicatorView *spinner;
+@property(nonatomic,strong) UILabel *emptyLabel;
 
 @property(nonatomic,copy) NSArray<NSDictionary *> *codexEntries;
 @property(nonatomic,copy) NSArray<NSDictionary *> *clawdEntries;
@@ -188,6 +189,15 @@ static UIImage *DownscaledPreviewImage(NSData *data, CGFloat maxPx) {
     self.spinner.hidesWhenStopped = YES;
     [self.view addSubview:self.spinner];
 
+    self.emptyLabel = [UILabel new];
+    self.emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.emptyLabel.text = @"没找到匹配的形象";
+    self.emptyLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+    self.emptyLabel.textColor = self.theme.secondary;
+    self.emptyLabel.textAlignment = NSTextAlignmentCenter;
+    self.emptyLabel.hidden = YES;
+    [self.view addSubview:self.emptyLabel];
+
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.sourceSegment.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
@@ -208,7 +218,11 @@ static UIImage *DownscaledPreviewImage(NSData *data, CGFloat maxPx) {
         [self.collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.spinner.centerXAnchor constraintEqualToAnchor:self.collectionView.centerXAnchor],
-        [self.spinner.centerYAnchor constraintEqualToAnchor:self.collectionView.centerYAnchor]
+        [self.spinner.centerYAnchor constraintEqualToAnchor:self.collectionView.centerYAnchor],
+        [self.emptyLabel.centerXAnchor constraintEqualToAnchor:self.collectionView.centerXAnchor],
+        [self.emptyLabel.topAnchor constraintEqualToAnchor:self.collectionView.topAnchor constant:40],
+        [self.emptyLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.emptyLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16]
     ]];
 
     [self _syncNavButtons];
@@ -279,7 +293,15 @@ static UIImage *DownscaledPreviewImage(NSData *data, CGFloat maxPx) {
     self.searchBar.userInteractionEnabled = !self.catalog.isDownloading;
 }
 
+/* 搜索没有命中时展示空态文案；正在拉取 / 下载时不显示。 */
+- (void)_updateEmptyLabel {
+    BOOL query = [self _isCodexTab] ? self.codexQuery.length > 0 : self.clawdQuery.length > 0;
+    BOOL empty = query && [self _visibleEntries].count == 0;
+    self.emptyLabel.hidden = !(empty && !self.catalog.isDownloading);
+}
+
 - (void)_refreshStatusText {
+    [self _updateEmptyLabel];
     if (self.catalog.isDownloading) return;
     NSArray<NSDictionary *> *items = [self _visibleEntries];
     if (self.loadingCatalog && !items.count) {
@@ -391,6 +413,7 @@ static UIImage *DownscaledPreviewImage(NSData *data, CGFloat maxPx) {
     self.searchBar.text = [self _isCodexTab] ? self.codexQuery : self.clawdQuery;
     [self.collectionView setContentOffset:CGPointZero animated:NO];
     [self.collectionView reloadData];
+    [self _updateEmptyLabel];
     [self _loadCatalogIfNeeded];
 }
 
@@ -408,6 +431,7 @@ static UIImage *DownscaledPreviewImage(NSData *data, CGFloat maxPx) {
         if (!trimmed.length && self.codexQuery.length) {
             self.codexQuery = @"";
             [self _loadNextCodexPageReset:YES];
+            [self _updateEmptyLabel];
         }
     } else {
         self.clawdQuery = trimmed;

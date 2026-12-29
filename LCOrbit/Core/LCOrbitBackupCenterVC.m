@@ -17,6 +17,7 @@ static NSString *const kBackupExcludeTmpKey   = @"LCFloatingMenu.backupExcludeTm
 static NSString *const kBackupExcludeSSKey    = @"LCFloatingMenu.backupExcludeSideStore";
 static NSString *const kBackupKeepOnlyKey     = @"LCFloatingMenu.backupKeepOnly";
 static NSString *const kBackupExcludeAppsKey  = @"LCFloatingMenu.backupExcludeApps";
+static NSString *const kBackupRestoreMirrorKey = @"LCFloatingMenu.backupRestoreMirror";
 
 static NSString *LCBackupDefaultFolderName(void) { return @"LiveContainer 备份"; }
 
@@ -202,6 +203,28 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
         [kept addObject:entry];
     }
     return kept;
+}
+
+/* 按后缀归并目录 / 文件：目录条目以 "xx/" 结尾。 */
+static NSArray<LCOrbitBackupZipEntry *> *LCBackupSkippedEntries(NSArray<LCOrbitBackupZipEntry *> *entries) {
+    NSMutableArray<LCOrbitBackupZipEntry *> *skipped = [NSMutableArray array];
+    for (LCOrbitBackupZipEntry *entry in entries ?: @[]) {
+        if (![entry isKindOfClass:LCOrbitBackupZipEntry.class]) continue;
+        if (!LCBackupEntryAllowed(entry.name)) [skipped addObject:entry];
+    }
+    return skipped;
+}
+
+/* 归档里被排除设置忽略的条目统计：分开数目录（xx/）与文件。 */
+static void LCBackupSkippedCounts(NSArray<LCOrbitBackupZipEntry *> *entries,
+                                  NSUInteger *outDirs, NSUInteger *outFiles) {
+    NSUInteger dirs = 0, files = 0;
+    for (LCOrbitBackupZipEntry *entry in entries ?: @[]) {
+        if ([entry.name hasSuffix:@"/"]) dirs++;
+        else files++;
+    }
+    if (outDirs) *outDirs = dirs;
+    if (outFiles) *outFiles = files;
 }
 
 #pragma mark - 行控件携带快照
@@ -661,6 +684,8 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
 @property(nonatomic,strong,nullable) NSDictionary *result;
 @property(nonatomic,copy,nullable) NSString *failure;
 @property(nonatomic,assign) NSUInteger skipped;
+@property(nonatomic,assign) NSUInteger skippedDirs;
+@property(nonatomic,assign) NSUInteger skippedFiles;
 @end
 
 @implementation LCOrbitBackupVerifyVC
@@ -703,16 +728,19 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
         NSDictionary *result = [LCOrbitBackupEngine verifyArchiveAtURL:archive error:&error];
-        NSUInteger skipped = 0;
+        NSUInteger skipped = 0, skippedDirs = 0, skippedFiles = 0;
         LCOrbitBackupZipReader *reader = [LCOrbitBackupZipReader readerWithPath:archive.path];
         if (reader) {
             NSArray<LCOrbitBackupZipEntry *> *all = reader.entries ?: @[];
             skipped = all.count - LCBackupFilteredEntries(all).count;
+            LCBackupSkippedCounts(LCBackupSkippedEntries(all), &skippedDirs, &skippedFiles);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             weakSelf.result = result;
             weakSelf.failure = result ? nil : (error.localizedDescription ?: @"校验失败");
             weakSelf.skipped = skipped;
+            weakSelf.skippedDirs = skippedDirs;
+            weakSelf.skippedFiles = skippedFiles;
             [weakSelf rebuild];
         });
     });
@@ -725,6 +753,9 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
     if (!self.archive) {
         LCBackupAddGroup(self.stack, nil, @[
             LCBackupRow(@"先选择备份目录并确保有备份包", nil, NO, NO, self.theme, nil, NULL)
+        ], self.theme);
+        LCBackupAddGroup(self.stack, @"跳过内容", @[
+            LCBackupRow(@"已忽略日志 0 个目录 · 0 个文件", nil, NO, NO, self.theme, nil, NULL)
         ], self.theme);
         return;
     }
@@ -745,9 +776,9 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
     ], self.theme);
 
     LCBackupAddGroup(self.stack, @"跳过内容", @[
-        LCBackupRow(@"已忽略的内容不计入备份", self.skipped ? [NSString stringWithFormat:@"%lu 个条目",
-                                                             (unsigned long)self.skipped] : nil,
-                    NO, NO, self.theme, nil, NULL)
+        LCBackupRow([NSString stringWithFormat:@"已忽略日志 %lu 个目录 · %lu 个文件",
+                     (unsigned long)self.skippedDirs, (unsigned long)self.skippedFiles],
+                    nil, NO, NO, self.theme, nil, NULL)
     ], self.theme);
 }
 
@@ -823,6 +854,39 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
     [self rebuild];
 }
 
+/* 原型把恢复内容分成「基础数据」（base / data: 等）与「应用及数据」（app:）两组。 */
+- (NSArray<NSString *> *)keysInAppGroup {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (NSString *key in self.groupKeys) {
+        if ([key hasPrefix:@"app:"]) [keys addObject:key];
+    }
+    return keys;
+}
+
+- (NSArray<NSString *> *)keysInBaseGroup {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (NSString *key in self.groupKeys) {
+        if (![key hasPrefix:@"app:"]) [keys addObject:key];
+    }
+    return keys;
+}
+
+- (void)mirrorSwitchChanged:(UISwitch *)sender {
+    LCBackupSetBool(kBackupRestoreMirrorKey, sender.isOn);
+}
+
+- (NSArray<UIView *> *)pickRowsForKeys:(NSArray<NSString *> *)keys {
+    NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithCapacity:keys.count];
+    for (NSString *key in keys) {
+        BOOL on = [self.selected containsObject:key];
+        UIControl *row = LCBackupRow([self titleForGroup:key], on ? @"✓" : @"○", NO, NO,
+                                     self.theme, self, @selector(toggleGroup:));
+        row.accessibilityIdentifier = key;
+        [rows addObject:row];
+    }
+    return rows;
+}
+
 - (void)toggleGroup:(UIControl *)sender {
     NSString *key = sender.accessibilityIdentifier;
     if (!key.length) return;
@@ -886,15 +950,15 @@ static NSArray<LCOrbitBackupZipEntry *> *LCBackupFilteredEntries(NSArray<LCOrbit
                     NO, NO, self.theme, self, @selector(toggleAll))
     ], self.theme);
 
-    NSMutableArray<UIView *> *rows = [NSMutableArray array];
-    for (NSString *key in self.groupKeys) {
-        BOOL on = [self.selected containsObject:key];
-        UIControl *row = LCBackupRow([self titleForGroup:key], on ? @"✓" : @"○", NO, NO,
-                                     self.theme, self, @selector(toggleGroup:));
-        row.accessibilityIdentifier = key;
-        [rows addObject:row];
-    }
-    LCBackupAddGroup(self.stack, @"基础数据", rows, self.theme);
+    LCBackupAddGroup(self.stack, @"基础数据", [self pickRowsForKeys:[self keysInBaseGroup]], self.theme);
+    LCBackupAddGroup(self.stack, @"应用及数据", [self pickRowsForKeys:[self keysInAppGroup]], self.theme);
+
+    LCBackupAddGroup(self.stack, @"恢复方式", @[
+        [LCOrbitSettingsViews switchRowWithTitle:@"全量镜像恢复"
+                                            isOn:LCBackupPreferenceBool(kBackupRestoreMirrorKey)
+                                         enabled:YES tag:601 theme:self.theme
+                                          target:self action:@selector(mirrorSwitchChanged:)]
+    ], self.theme);
 
     UIButton *confirm = [UIButton buttonWithType:UIButtonTypeSystem];
     [confirm setTitle:@"恢复所选" forState:UIControlStateNormal];
