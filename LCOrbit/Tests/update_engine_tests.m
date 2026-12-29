@@ -57,6 +57,50 @@ int main(void) {
         LCOrbitUpdateQueue *cancelled = [[LCOrbitUpdateQueue alloc] initWithUpdates:@[entry] installedApps:apps];
         [cancelled cancel];
         assert(!cancelled.current && cancelled.cancelled);
+        assert(LCOrbitUpdateEngine.checkScope == 2 && LCOrbitUpdateEngine.builtinSourceURLs.count == 5);
+        NSMutableDictionary *merged = [NSMutableDictionary dictionary];
+        dispatch_apply(80, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t index) {
+            OrbitMergeUpdate(merged, @{@"bundleId":@"test.app", @"latestVersion":@(index).stringValue, @"kind":@0});
+        });
+        assert([merged[@"test.app"][@"latestVersion"] isEqual:@"79"]);
+        [LCOrbitUpdateBinding unbindBundleID:@"test.app"];
+        NSArray *uncertain = @[@{@"repo":@"team/other", @"score":@80, @"assetKindCode":@"ipa", @"downloadURL":@"https://example.org/test.ipa"}];
+        assert(![LCOrbitUpdateBinding resolveItems:uncertain app:apps.firstObject complete:YES]);
+        assert([LCOrbitUpdateBinding.candidates[@"test.app"][@"items"] isEqual:uncertain]);
+        LCOrbitPreferences *prefs = LCOrbitStorage.preferences;
+        [prefs setBool:NO forKey:@"LCFloatingMenu.builtinSourcesEnabled"];
+        [prefs setInteger:0 forKey:@"LCFloatingMenu.updateCheckScope"];
+        [prefs setInteger:0 forKey:@"LCFloatingMenu.updateCheckIntervalHours"];
+        assert(![LCOrbitUpdateEngine checkLightWithCompletion:nil]);
+        assert([files copyItemAtPath:ipa toPath:[home stringByAppendingPathComponent:@"Documents/Test.ipa"] error:NULL]);
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_semaphore_t paused = dispatch_semaphore_create(0);
+        dispatch_semaphore_t resume = dispatch_semaphore_create(0);
+        [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:^(NSInteger count, NSInteger total, NSString *stage) {
+            if ([stage isEqual:@"完成"]) {
+                dispatch_semaphore_signal(paused);
+                dispatch_semaphore_wait(resume, dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC));
+            }
+        } completion:^(NSDictionary *summary) { dispatch_semaphore_signal(done); }];
+        assert(dispatch_semaphore_wait(paused, dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC)) == 0);
+        __block BOOL busy = NO;
+        [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:nil completion:^(NSDictionary *summary) {
+            busy = [summary[@"skipped"] isEqual:@"busy"];
+        }];
+        assert(busy);
+        dispatch_semaphore_signal(resume);
+        assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC)) == 0);
+        assert([LCOrbitUpdateEngine.updates[@"test.app"][@"downloadURL"] hasPrefix:@"file:"]);
+        assert([UpdateRead(@"lastCheck") isKindOfClass:NSNumber.class]);
+        [prefs setInteger:1 forKey:@"LCFloatingMenu.updateCheckIntervalHours"];
+        assert(![LCOrbitUpdateEngine checkLightWithCompletion:nil]);
+        UpdateWrite(@"lastCheck", @0);
+        UpdateWrite(@"lastAttempt", @0);
+        assert([LCOrbitUpdateEngine checkLightWithCompletion:^(NSDictionary *summary) { dispatch_semaphore_signal(done); }]);
+        assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC)) == 0);
+        assert([LCOrbitUpdateEngine.updates[@"test.app"][@"latestVersion"] isEqual:@"2"]);
+        [LCOrbitUpdateBinding setIgnoredVersion:@"2" bundleID:@"test.app"];
+        assert(!LCOrbitUpdateEngine.updates.count);
         assert([files copyItemAtPath:folder toPath:[folder stringByAppendingString:@".app"] error:NULL]);
         apps = LCOrbitUpdateEngine.installedApps;
         assert(apps.count == 2 && !OrbitUniqueTarget(apps, @"test.app"));

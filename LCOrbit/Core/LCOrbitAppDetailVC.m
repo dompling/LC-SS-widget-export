@@ -417,7 +417,6 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    if (!LCOrbitModulesEnabled()) return;
     self.title = AppDetailString(self.app, @"title") ?: @"App";
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.view.backgroundColor = self.theme.background;
@@ -613,6 +612,11 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
                                                              theme:self.theme];
     if (toggleCard) [self.stack addArrangedSubview:toggleCard];
 
+    if (LCOrbitModulesEnabled() && self.bundleID.length) [self appendUpdateRows];
+    [self appendIndependentSettings];
+}
+
+- (void)appendUpdateRows {
     NSMutableArray<UIView *> *updateRows = [NSMutableArray array];
     NSString *repo = [self boundRepo];
     UIControl *repoRow = [LCOrbitSettingsViews rowWithTitle:@"GitHub 仓库"
@@ -660,14 +664,14 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
                                                         target:self
                                                         action:@selector(ignoreChanged:)];
     [updateRows addObject:ignoreRow];
-    if (latest.length) {
-        NSString *ignoredVersion = [LCOrbitUpdateBinding ignoredVersionForBundleID:self.bundleID];
+    NSString *ignoredVersion = [LCOrbitUpdateBinding ignoredVersionForBundleID:self.bundleID];
+    if (latest.length || ignoredVersion.length) {
         if (ignoredVersion.length) {
             UIControl *ignoredRow = [LCOrbitSettingsViews rowWithTitle:@"已忽略版本"
                                                                 value:ignoredVersion
                                                                symbol:nil badgeColor:nil
                                                           destructive:NO showChevron:NO theme:self.theme
-                                                               target:nil action:NULL];
+                                                               target:self action:@selector(restoreIgnoredVersion)];
             [updateRows addObject:ignoredRow];
         } else {
             UIControl *ignoreVerRow = [LCOrbitSettingsViews rowWithTitle:@"忽略此版本"
@@ -696,6 +700,14 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
                                                                      theme:self.theme]];
     }
 
+}
+
+- (void)restoreIgnoredVersion {
+    [LCOrbitUpdateBinding setIgnoredVersion:nil bundleID:self.bundleID];
+    [self rebuild];
+}
+
+- (void)appendIndependentSettings {
     NSString *guestID = [LCOrbitHost guestIdentifier] ?: @"";
     BOOL override = AppDetailBool([@"LCFloatingMenu.override." stringByAppendingString:guestID], NO);
     id idleValue = AppDetailPref(kIdleAlphaKey);
@@ -859,20 +871,14 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
                                                                preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     [self presentViewController:progress animated:YES completion:^{
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:nil
-                                   completion:^(NSDictionary *summary) {
-                dispatch_semaphore_signal(sem);
-            }];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)));
+        [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:nil completion:^(NSDictionary *summary) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [progress dismissViewControllerAnimated:YES completion:^{
                     [weakSelf rebuild];
                     if (weakSelf.onAppChanged) weakSelf.onAppChanged();
                 }];
             });
-        });
+        }];
     }];
 }
 

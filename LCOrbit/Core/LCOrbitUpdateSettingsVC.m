@@ -128,8 +128,7 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
 }
 
 - (NSInteger)checkScope {
-    id val = [[LCOrbitStorage preferences] objectForKey:kUpdateScopeKey];
-    return [val respondsToSelector:@selector(integerValue)] ? [val integerValue] : 2;
+    return LCOrbitUpdateEngine.checkScope;
 }
 
 - (void)autoCheckToggled:(UISwitch *)sender {
@@ -223,25 +222,18 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
                                                                      message:@"正在检测…"
                                                               preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:progress animated:YES completion:^{
-        __block int64_t done = 0, total = 0;
-        __block NSString *stage = @"扫描已安装 App…";
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:^(NSInteger d, NSInteger t, NSString *s) {
-                done = d; total = t; stage = s ?: stage;
-            } completion:^(NSDictionary *summary) {
-                dispatch_semaphore_signal(sem);
-            }];
-            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+        [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:nil completion:^(NSDictionary *summary) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [progress dismissViewControllerAnimated:YES completion:^{
-                    weakSelf.lastCheckSummary = [NSString stringWithFormat:@"%ld 个应用，%ld 个有更新",
-                        (long)total, (long)[LCOrbitUpdateEngine updates].count];
-                    [weakSelf showMessage:@"检测完成" message:weakSelf.lastCheckSummary];
+                    NSString *message = [NSString stringWithFormat:@"%@ 个应用，%@ 个有更新",
+                        summary[@"total"], summary[@"updated"]];
+                    if (summary[@"skipped"] || summary[@"discarded"]) message =
+                        [summary[@"skipped"] isEqual:@"busy"] ? @"已有检测任务" : @"检测已暂停";
+                    [weakSelf showMessage:[summary[@"partial"] boolValue] ? @"部分来源失败" : @"检测更新" message:message];
                     [weakSelf rebuild];
                 }];
             });
-        });
+        }];
     }];
 }
 
@@ -266,6 +258,7 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
         NSInteger hours = LCOrbitUpdateIntervalHoursForIndex(index);
         [[LCOrbitStorage preferences] setInteger:hours forKey:kUpdateIntervalKey];
         [[LCOrbitStorage preferences] synchronize];
+        if (weakSelf.onAutoCheckChanged) weakSelf.onAutoCheckChanged([weakSelf autoCheckEnabled]);
         [weakSelf rebuild];
     }];
 }
@@ -299,6 +292,7 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
                                    theme:self.theme
                                 onSelect:^(NSInteger index) {
         [[LCOrbitStorage preferences] setInteger:index forKey:kUpdateScopeKey];
+        [LCOrbitUpdateEngine revalidate];
         [[LCOrbitStorage preferences] synchronize];
         [weakSelf rebuild];
     }];

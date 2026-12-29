@@ -9,8 +9,6 @@
 NSString *const LCOrbitUpdatesDidChangeNotification = @"LCOrbitUpdatesDidChangeNotification";
 
 static NSString *const kKeyUpdates = @"updates";
-static NSString *const kKeyInstalled = @"installedCache";
-static NSString *const kKeyInstalledAt = @"installedCacheAt";
 static NSString *const kKeyLastCheck = @"lastCheck";
 static NSString *const kKeyVersionMap = @"versionMap";
 static NSString *const kAltStoreSourceURLsKey = @"LCAltStoreSourceURLs";
@@ -19,10 +17,7 @@ static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourc
 /// 用户停用的源地址（源管理里停用，停用项不参与检测）。
 static NSString *const kDisabledSourcesKey = @"LCFloatingMenu.disabledSources";
 
-static NSMutableDictionary<NSString *, NSDictionary *> *gUpdates;
 static BOOL gChecking;
-/// 本轮是后台轻量检测：只查源与已绑定 GitHub 仓库，失败整轮丢弃。
-static BOOL gLightCheck;
 
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : @{}; }
 static NSArray *Arr(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
@@ -98,33 +93,63 @@ static void SaveUpdates(NSDictionary *updates) {
 }
 
 + (NSDictionary<NSString *, NSDictionary *> *)updates {
-    if (!gUpdates) gUpdates = [(NSDictionary *)LoadUpdates() mutableCopy] ?: [@{} mutableCopy];
-    return gUpdates;
+    @synchronized (self) { return LoadUpdates().copy; }
+}
+
++ (NSInteger)checkScope {
+    id value = [LCOrbitStorage.preferences objectForKey:@"LCFloatingMenu.updateCheckScope"];
+    NSInteger scope = [value isKindOfClass:NSNumber.class] ? [value integerValue] : 2;
+    return scope >= 0 && scope <= 2 ? scope : 2;
+}
+
++ (NSDictionary *)eligibleApps {
+    NSMutableDictionary *apps = [NSMutableDictionary dictionary];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSDictionary *app in self.installedApps) {
+        NSString *bundle = app[@"bundleId"];
+        if ([seen containsObject:bundle] || [app[@"isHidden"] boolValue] || [app[@"isLocked"] boolValue])
+            [apps removeObjectForKey:bundle];
+        else apps[bundle] = app;
+        [seen addObject:bundle];
+    }
+    return apps;
+}
+
++ (NSDictionary *)validated:(NSDictionary *)updates {
+    NSDictionary *apps = self.eligibleApps;
+    NSDictionary *channels = Dict(UpdateRead(@"channelPrefs"));
+    NSDictionary *bindings = LCOrbitUpdateBinding.bindings;
+    NSArray *sources = [self.sourceURLs valueForKey:@"absoluteString"];
+    NSInteger scope = self.checkScope;
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSString *bundle in updates) {
+        NSDictionary *entry = Dict(updates[bundle]);
+        NSString *local = apps[bundle][@"version"];
+        NSString *latest = Str(entry[@"latestVersion"]);
+        if (!local || !latest.length || ![bundle isEqual:entry[@"bundleId"]] ||
+            OrbitVMCompareVersions(latest, local) != NSOrderedDescending ||
+            [LCOrbitUpdateBinding isIgnored:bundle version:latest]) continue;
+        NSInteger kind = [entry[@"kind"] integerValue];
+        if (kind == 1 && (scope == 0 || !OrbitChannelAllowsGitHub(channels, bundle) ||
+            ![entry[@"repo"] isEqual:bindings[bundle]])) continue;
+        if (kind == 0 && (scope == 1 || !OrbitChannelAllowsSource(channels, bundle) ||
+            ![sources containsObject:entry[@"sourceURL"]])) continue;
+        NSMutableDictionary *fresh = entry.mutableCopy;
+        fresh[@"localVersion"] = local;
+        result[bundle] = fresh;
+    }
+    return result.copy;
 }
 
 + (void)revalidate {
-    NSDictionary *current = self.updates;
-    NSArray *apps = self.installedApps;
-    NSMutableDictionary<NSString *, NSString *> *versions = [NSMutableDictionary dictionary];
-    for (NSDictionary *app in apps) {
-        NSString *bid = app[@"bundleId"];
-        if (bid.length) versions[bid] = app[@"version"];
-        NSString *cf = app[@"cfBundleId"];
-        if (cf.length && !versions[cf]) versions[cf] = app[@"version"];
+    if (!LCOrbitModulesEnabled()) return;
+    @synchronized (self) {
+        NSDictionary *previous = self.updates;
+        NSDictionary *next = [self validated:previous];
+        if ([previous isEqual:next]) return;
+        SaveUpdates(next);
     }
-    NSMutableDictionary *next = [NSMutableDictionary dictionary];
-    for (NSString *bid in current) {
-        NSDictionary *up = Dict(current[bid]);
-        NSString *local = versions[bid];
-        NSString *latest = Str(up[@"latestVersion"]);
-        if (!latest.length) continue;
-        if (local.length && OrbitVMCompareVersions(latest, local) != NSOrderedDescending) continue;
-        next[bid] = up;
-    }
-    if (![next isEqualToDictionary:current]) {
-        @synchronized (self) { gUpdates = [next mutableCopy]; SaveUpdates(next); }
-        PostChange();
-    }
+    PostChange();
 }
 
 + (NSString *)bundleIDForApp:(NSDictionary *)app {
@@ -187,64 +212,72 @@ static void SaveUpdates(NSDictionary *updates) {
 + (void)checkIfDueWithTrigger:(NSString *)trigger
                      progress:(void (^)(NSInteger, NSInteger, NSString *))progress
                    completion:(void (^)(NSDictionary *))completion {
-    NSInteger hours = [self autoCheckIntervalHours];
-    if (hours <= 0) { // 手动：自动入口一律不跑
-        if (completion) completion(@{@"skipped": @"manual"});
-        return;
-    }
-    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    NSTimeInterval last = [self lastAutoCheckBase];
-    if (last > 0 && last <= now && (now - last) < (NSTimeInterval)hours * 3600) {
-        if (completion) completion(@{@"skipped": @"interval"});
-        return;
-    }
-    @synchronized (self) {
-        if (gChecking) { if (completion) completion(@{@"skipped": @"busy"}); return; }
-        gChecking = YES;
-    }
-    UpdateWrite(@"lastAutoCheck", @(now));
-    UpdateWrite(@"lastAttempt", @(now));
-    [self checkForced:NO gitHubToken:@"" progress:progress completion:^(NSDictionary *summary) {
-        @synchronized (self) { gChecking = NO; }
-        if (completion) completion(summary);
-    }];
+    [self startCheck:NO light:NO progress:progress completion:completion];
 }
 
 + (BOOL)checkLightWithCompletion:(void (^)(NSDictionary *))completion {
-    if (!LCOrbitModulesEnabled()) return NO;
+    return [self startCheck:NO light:YES progress:nil completion:completion];
+}
+
++ (void)checkForced:(BOOL)force gitHubToken:(NSString *)token
+           progress:(void (^)(NSInteger, NSInteger, NSString *))progress
+         completion:(void (^)(NSDictionary *))completion {
+    [self startCheck:force light:NO progress:progress completion:completion];
+}
+
++ (BOOL)startCheck:(BOOL)force light:(BOOL)light
+          progress:(void (^)(NSInteger, NSInteger, NSString *))progress
+        completion:(void (^)(NSDictionary *))completion {
+    NSString *skip = nil;
     @synchronized (self) {
-        if (gChecking) return NO;
-        gChecking = YES;
+        NSInteger hours = self.autoCheckIntervalHours;
+        id enabled = [LCOrbitStorage.preferences objectForKey:@"LCFloatingMenu.autoCheckUpdate"];
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        NSTimeInterval last = self.lastAutoCheckBase;
+        if (!LCOrbitModulesEnabled()) skip = @"disabled";
+        else if (gChecking) skip = @"busy";
+        else if (!force && (hours <= 0 || (enabled && ![enabled boolValue]))) skip = @"manual";
+        else if (!force && last > 0 && now >= last && now - last < hours * 3600.0) skip = @"interval";
+        if (!skip) {
+            gChecking = YES;
+            if (!force && !light) UpdateWrite(@"lastAutoCheck", @(now));
+            if (!light) UpdateWrite(@"lastAttempt", @(now));
+            else {
+                NSTimeInterval recent = [UpdateRead(@"lastLightAttempt") doubleValue];
+                if (recent > 0 && now >= recent && now - recent < hours * 3600.0) {
+                    skip = @"interval";
+                    gChecking = NO;
+                } else UpdateWrite(@"lastLightAttempt", @(now));
+            }
+        }
     }
-    gLightCheck = YES;
-    [self checkForced:NO gitHubToken:@"" progress:nil completion:^(NSDictionary *summary) {
-        gLightCheck = NO;
-        @synchronized (self) { gChecking = NO; }
-        if (completion) completion(summary);
-    }];
+    if (skip) {
+        if (completion && !light) completion(@{@"skipped":skip});
+        return NO;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [self performCheck:force light:light progress:progress completion:^(NSDictionary *summary) {
+            @synchronized (self) { gChecking = NO; }
+            if (completion) completion(summary);
+        }];
+    });
     return YES;
 }
 
-+ (void)checkForced:(BOOL)force
-        gitHubToken:(NSString *)token
-           progress:(void (^)(NSInteger, NSInteger, NSString *))progress
-         completion:(void (^)(NSDictionary *))completion {
-    NSArray<NSDictionary *> *apps = self.installedApps;
-    NSMutableDictionary<NSString *, NSDictionary *> *byBid = [NSMutableDictionary dictionary];
-    for (NSDictionary *app in apps) {
-        NSString *bid = Str(app[@"bundleId"]);
-        NSString *cf = Str(app[@"cfBundleId"]);
-        if (bid.length) byBid[bid] = app;
-        if (cf.length && !byBid[cf]) byBid[cf] = app;
-    }
-    (void)token; // GitHub credentials come from LCOrbitGitHub, never the caller.
-    NSDictionary *ignored = Dict(UpdateRead(@"ignoredVersions"));
-    NSArray<NSURL *> *sources = [self sourceURLs];
++ (void)performCheck:(BOOL)force light:(BOOL)light
+            progress:(void (^)(NSInteger, NSInteger, NSString *))progress
+          completion:(void (^)(NSDictionary *))completion {
+    NSDictionary *byBid = self.eligibleApps;
+    NSArray *apps = byBid.allValues;
+    NSInteger scope = self.checkScope;
+    NSDictionary *channelPrefs = Dict(UpdateRead(@"channelPrefs"));
+    NSArray<NSURL *> *sources = scope == 1 ? @[] : [self sourceURLs];
+    NSMutableSet *failedSources = [NSMutableSet set];
+    NSMutableSet *failedGitHub = [NSMutableSet set];
     NSInteger total = (NSInteger)(sources.count + apps.count);
     if (total <= 0) total = 1;
     __block NSInteger done = 0;
     NSMutableDictionary<NSString *, NSDictionary *> *found = [NSMutableDictionary dictionary];
-    __block BOOL sourceFailed = NO;
     dispatch_group_t group = dispatch_group_create();
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
 
@@ -259,13 +292,13 @@ static void SaveUpdates(NSDictionary *updates) {
                 ? ((NSHTTPURLResponse *)response).statusCode : 0;
             if (data.length && data.length <= 12 * 1024 * 1024 && !error && code < 400) {
                 NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-                if ([json isKindOfClass:NSDictionary.class]) {
+                if ([json isKindOfClass:NSDictionary.class] && [json[@"apps"] isKindOfClass:NSArray.class]) {
                     NSString *srcName = Str(json[@"name"]) ?: source.host ?: source.absoluteString;
                     for (NSDictionary *entry in Arr(json[@"apps"])) {
                         if (![entry isKindOfClass:NSDictionary.class]) continue;
                         NSString *bid = Str(entry[@"bundleIdentifier"]);
                         NSDictionary *local = bid ? byBid[bid] : nil;
-                        if (!local) continue;
+                        if (!local || !OrbitChannelAllowsSource(channelPrefs, bid)) continue;
                         NSDictionary *latest = [self latestVersionEntry:Arr(entry[@"versions"]) app:entry];
                         NSString *newVersion = Str(latest[@"version"]) ?: Str(entry[@"version"]);
                         NSString *localVersion = Str(local[@"version"]) ?: @"";
@@ -274,15 +307,15 @@ static void SaveUpdates(NSDictionary *updates) {
                         if ([LCOrbitUpdateBinding isIgnored:bid version:newVersion]) continue;
                         NSString *download = Str(latest[@"downloadURL"]) ?: Str(entry[@"downloadURL"]) ?: @"";
                         NSString *notes = Str(latest[@"localizedDescription"]) ?: Str(entry[@"localizedDescription"]) ?: @"";
-                        [found setObject:@{@"bundleId": bid, @"appName": Str(local[@"name"]) ?: bid,
+                        OrbitMergeUpdate(found, @{@"bundleId": bid, @"appName": Str(local[@"name"]) ?: bid,
                                            @"localVersion": localVersion, @"latestVersion": newVersion,
                                            @"sourceName": srcName, @"sourceURL": source.absoluteString,
                                            @"downloadURL": download, @"notes": notes,
-                                           @"kind": @0} forKey:bid];
+                                           @"kind": @0});
                     }
-                }
+                } else @synchronized (found) { [failedSources addObject:source.absoluteString]; }
             } else {
-                @synchronized (found) { sourceFailed = YES; }
+                @synchronized (found) { [failedSources addObject:source.absoluteString]; }
             }
             @synchronized (found) { done++; if (progress) progress(done, total, @"源检测"); }
             dispatch_group_leave(group);
@@ -293,10 +326,8 @@ static void SaveUpdates(NSDictionary *updates) {
     // GitHub mode: bound repositories first, then candidate search for the
     // rest. All GitHub traffic goes through LCOrbitGitHub (host Keychain
     // credentials, shared rate-limit handling) — never a second credential path.
-    NSInteger scope = [[LCOrbitStorage preferences] integerForKey:@"LCFloatingMenu.updateCheckScope"];
     BOOL scopeAllowsGitHub = (scope == 1 || scope == 2);
     NSDictionary *bindings = Dict(UpdateRead(@"githubBindings"));
-    NSDictionary *channelPrefs = Dict(UpdateRead(@"channelPrefs"));
     for (NSDictionary *app in apps) {
         NSString *bid = Str(app[@"bundleId"]);
         NSString *repo = bid ? Str(bindings[bid]) : nil;
@@ -305,7 +336,7 @@ static void SaveUpdates(NSDictionary *updates) {
             continue;
         }
         if (!repo.length) {
-            if (gLightCheck) {
+            if (light) {
                 // 轻量检测不做全网搜索。
                 @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
                 continue;
@@ -317,23 +348,20 @@ static void SaveUpdates(NSDictionary *updates) {
                 dispatch_async(queue, ^{
                     BOOL stopped = NO;
                     NSArray *verified = [LCOrbitUpdateBinding searchCandidatesForApp:app token:@"" progress:nil stopped:&stopped];
-                    if (verified.count) {
+                    NSString *confirmed = [LCOrbitUpdateBinding resolveItems:verified app:app complete:verified != nil && !stopped];
+                    if (confirmed.length) {
                         NSString *tag = Str(verified.firstObject[@"latestTag"]);
                         NSDictionary *top = verified.firstObject;
                         NSString *localVersion = Str(app[@"version"]) ?: @"";
                         if (tag.length && OrbitVMCompareVersions(tag, localVersion) == NSOrderedDescending &&
                             ![LCOrbitUpdateBinding isIgnored:bid version:tag]) {
-                            @synchronized (found) {
-                                found[bid] = @{@"bundleId": bid, @"appName": Str(app[@"name"]) ?: bid,
+                            OrbitMergeUpdate(found, @{@"bundleId": bid, @"appName": Str(app[@"name"]) ?: bid,
                                                @"localVersion": localVersion, @"latestVersion": tag,
                                                @"sourceName": [@"GitHub " stringByAppendingString:Str(top[@"repo"]) ?: @""],
                                                @"sourceURL": [@"https://github.com/" stringByAppendingString:Str(top[@"repo"]) ?: @""],
                                                @"downloadURL": Str(top[@"downloadURL"]) ?: @"",
-                                               @"notes": @"", @"kind": @1};
-                            }
+                                               @"notes": @"", @"repo":confirmed, @"kind": @1});
                         }
-                        // 候选与置信度自动绑定（评分≥100 且领先≥25）
-                        [LCOrbitUpdateBinding autoBindIfConfident:verified app:app];
                     }
                     @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 搜索"); }
                     dispatch_group_leave(group);
@@ -348,7 +376,7 @@ static void SaveUpdates(NSDictionary *updates) {
         NSMutableURLRequest *request = [LCOrbitGitHub requestForURL:[NSURL URLWithString:urlString]
                                                            timeout:20 error:&requestError];
         if (!request) {
-            @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
+            @synchronized (found) { [failedGitHub addObject:bid]; done++; if (progress) progress(done, total, @"GitHub 检测"); }
             continue;
         }
         [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
@@ -365,16 +393,16 @@ static void SaveUpdates(NSDictionary *updates) {
                     NSString *localVersion = Str(app[@"version"]) ?: @"";
                     if (tag.length && OrbitVMCompareVersions(tag, localVersion) == NSOrderedDescending &&
                         ![LCOrbitUpdateBinding isIgnored:bid version:tag]) {
-                        [found setObject:@{@"bundleId": bid, @"appName": Str(app[@"name"]) ?: bid,
+                        OrbitMergeUpdate(found, @{@"bundleId": bid, @"appName": Str(app[@"name"]) ?: bid,
                                            @"localVersion": localVersion, @"latestVersion": tag,
                                            @"sourceName": [@"GitHub " stringByAppendingString:repo],
                                            @"sourceURL": Str(release[@"html_url"]) ?: [@"https://github.com/" stringByAppendingString:repo],
                                            @"downloadURL": download ?: @"",
                                            @"notes": Str(release[@"body"]) ?: @"",
-                                           @"kind": @1} forKey:bid];
+                                           @"repo":repo, @"kind": @1});
                     }
-                }
-            }
+                } else @synchronized (found) { [failedGitHub addObject:bid]; }
+            } else @synchronized (found) { [failedGitHub addObject:bid]; }
             @synchronized (found) { done++; if (progress) progress(done, total, @"GitHub 检测"); }
             dispatch_group_leave(group);
         }];
@@ -383,34 +411,29 @@ static void SaveUpdates(NSDictionary *updates) {
     // Local mode: IPAs and local AltSource JSON dropped into Documents.
     // Skips the same subtrees LCUC did (Data/Applications/plugin dirs/Tweaks).
     // 轻量检测不扫本地 IPA。
-    if (!gLightCheck) [self scanLocalFilesInto:found apps:apps ignored:ignored];
+    if (!light) [self scanLocalFilesInto:found installed:byBid];
 
     dispatch_group_notify(group, queue, ^{
-        NSDictionary *previousForNotify = self.updates;
-        // Drop anything ignored or already superseded before publishing.
-        NSMutableDictionary *next = [found mutableCopy];
-        NSDictionary *previous = self.updates;
-        if (!sourceFailed) {
-            for (NSString *bid in previous) {
-                if (next[bid]) continue;
-                NSDictionary *old = Dict(previous[bid]);
-                if ([LCOrbitUpdateBinding isIgnored:bid version:Str(old[@"latestVersion"]) ?: @""]) continue;
-                NSInteger kind = [old[@"kind"] integerValue];
-                if (kind == 0 && sourceFailed) next[bid] = old;
-            }
-        } else {
-            [next addEntriesFromDictionary:previous];
-        }
-        if (gLightCheck && sourceFailed) {
-            // 轻量检测：任一渠道失败整轮丢弃，不动旧缓存与红点。
-            if (completion) completion(@{@"discarded": @"sourceFailed"});
+        BOOL sourceFailed = failedSources.count || failedGitHub.count;
+        if (!LCOrbitModulesEnabled() || (light && sourceFailed)) {
+            completion(@{@"discarded":@"disabled-or-failed"});
             return;
         }
+        NSDictionary *previousForNotify;
+        NSDictionary *next;
         @synchronized (self) {
-            gUpdates = [next mutableCopy];
+            previousForNotify = self.updates;
+            for (NSString *bid in previousForNotify) {
+                NSDictionary *old = Dict(previousForNotify[bid]);
+                NSInteger kind = [old[@"kind"] integerValue];
+                if ((kind == 0 && [failedSources containsObject:old[@"sourceURL"]]) ||
+                    (kind == 1 && ([failedGitHub containsObject:bid] || (light && !bindings[bid]))) ||
+                    (kind == 2 && light)) OrbitMergeUpdate(found, old);
+            }
+            next = [self validated:found];
             SaveUpdates(next);
+            if (!light) UpdateWrite(kKeyLastCheck, @(NSDate.date.timeIntervalSince1970));
         }
-        UpdateWrite(kKeyLastCheck, @(NSDate.date.timeIntervalSince1970));
         PostChange();
         [LCOrbitUpdateNotify notifyNewUpdatesFrom:previousForNotify to:next];
         // 检测诊断写进运行日志（设置 → 诊断日志 → 微珠运行日志可见）。
@@ -423,12 +446,12 @@ static void SaveUpdates(NSDictionary *updates) {
                                    @"force": @(force)}
                             kind:@"runtime"];
         if (progress) progress(total, total, @"完成");
-        if (completion) completion(@{@"total": @(total), @"updated": @(next.count)});
+        completion(@{@"total": @(apps.count), @"updated": @(next.count), @"partial":@(sourceFailed)});
     });
 }
 
 
-+ (void)considerLocal:(NSMutableDictionary *)found ignored:(NSDictionary *)ignored
++ (void)considerLocal:(NSMutableDictionary *)found
                   app:(NSDictionary *)local newVersion:(NSString *)newVersion
               srcName:(NSString *)srcName srcURL:(NSString *)srcURL
                   dl:(NSString *)download notes:(NSString *)notes {
@@ -443,23 +466,10 @@ static void SaveUpdates(NSDictionary *updates) {
                             @"sourceURL": srcURL ?: @"",
                             @"downloadURL": download ?: @"",
                             @"notes": notes ?: @"", @"kind": @2};
-    @synchronized (found) {
-        NSDictionary *old = found[bid];
-        if (!old) { found[bid] = entry; return; }
-        NSComparisonResult cmp = OrbitVMCompareVersions(newVersion, Str(old[@"latestVersion"]) ?: @"");
-        if (cmp == NSOrderedDescending ||
-            (cmp == NSOrderedSame && [old[@"kind"] integerValue] != 2)) found[bid] = entry;
-    }
+    OrbitMergeUpdate(found, entry);
 }
 
-+ (void)scanLocalFilesInto:(NSMutableDictionary *)found apps:(NSArray *)apps ignored:(NSDictionary *)ignored {
-    NSMutableDictionary<NSString *, NSDictionary *> *byBid = [NSMutableDictionary dictionary];
-    for (NSDictionary *app in apps) {
-        NSString *bid = Str(app[@"bundleId"]);
-        NSString *cf = Str(app[@"cfBundleId"]);
-        if (bid.length) byBid[bid] = app;
-        if (cf.length && !byBid[cf]) byBid[cf] = app;
-    }
++ (void)scanLocalFilesInto:(NSMutableDictionary *)found installed:(NSDictionary *)byBid {
     NSString *docs = UpdateDocs();
     if (!docs.length) return;
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -483,7 +493,7 @@ static void SaveUpdates(NSDictionary *updates) {
             NSDictionary *local = bid ? byBid[bid] : nil;
             if (local && ver.length) {
                 NSString *notes = [NSString stringWithFormat:@"本地文件 %@ 里有更新版本。", relative.lastPathComponent];
-                [self considerLocal:found ignored:ignored app:local newVersion:ver
+                [self considerLocal:found app:local newVersion:ver
                             srcName:@"本地 IPA" srcURL:full dl:[NSURL fileURLWithPath:full].absoluteString notes:notes];
             }
         } else {
@@ -505,7 +515,7 @@ static void SaveUpdates(NSDictionary *updates) {
                 NSString *dl = Str(latest[@"downloadURL"]) ?: Str(entry[@"downloadURL"]) ?: full;
                 NSString *notes = Str(latest[@"localizedDescription"]) ?: Str(entry[@"localizedDescription"]) ?: @"";
                 if (ver.length) {
-                    [self considerLocal:found ignored:ignored app:local newVersion:ver
+                    [self considerLocal:found app:local newVersion:ver
                                 srcName:[@"本地源 " stringByAppendingString:srcName] srcURL:full
                                     dl:dl notes:notes];
                 }

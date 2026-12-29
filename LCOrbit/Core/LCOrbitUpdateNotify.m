@@ -4,6 +4,7 @@
 
 static NSString *const kNotifiedVersionsKey = @"notifiedVersions";
 static NSString *const kNotifyEnabledKey = @"LCFloatingMenu.updateNotifyEnabled";
+static NSMutableSet *pending;
 
 @implementation LCOrbitUpdateNotify
 
@@ -16,32 +17,49 @@ static NSString *const kNotifyEnabledKey = @"LCFloatingMenu.updateNotifyEnabled"
     return UpdateDict(UpdateRead(kNotifiedVersionsKey));
 }
 
-+ (void)setNotifiedVersion:(NSString *)version forBundle:(NSString *)bid {
-    if (!bid.length || !version.length) return;
-    NSMutableDictionary *next = [self.notifiedVersions mutableCopy];
-    next[bid] = version;
-    UpdateWrite(kNotifiedVersionsKey, next);
-}
-
 + (void)notifyNewUpdatesFrom:(NSDictionary<NSString *, NSDictionary *> *)previous
                           to:(NSDictionary<NSString *, NSDictionary *> *)current {
     if (!LCOrbitModulesEnabled() || ![self notifyEnabled]) return;
-    NSDictionary *notified = self.notifiedVersions;
     NSMutableArray<NSDictionary *> *fresh = [NSMutableArray array];
-    for (NSString *bid in current) {
-        NSDictionary *up = UpdateDict(current[bid]);
-        NSString *latest = OrbitSearchSafeString(up[@"latestVersion"]);
-        if (!latest.length) continue;
-        NSDictionary *old = UpdateDict(previous[bid]);
-        NSString *oldLatest = OrbitSearchSafeString(old[@"latestVersion"]);
-        BOOL isNew = !old || ![oldLatest isEqualToString:latest];
-        BOOL neverNotified = ![OrbitSearchSafeString(notified[bid]) isEqualToString:latest];
-        if (isNew || neverNotified) [fresh addObject:up];
+    NSMutableSet *keys = [NSMutableSet set];
+    @synchronized (self) {
+        if (!pending) pending = [NSMutableSet set];
+        NSDictionary *notified = self.notifiedVersions;
+        for (NSString *bid in current) {
+            NSDictionary *up = UpdateDict(current[bid]);
+            NSString *latest = OrbitSearchSafeString(up[@"latestVersion"]);
+            NSString *key = [NSString stringWithFormat:@"%@:%@", bid, latest];
+            if (!latest.length || [notified[bid] isEqual:latest] || [pending containsObject:key]) continue;
+            [keys addObject:key];
+            [fresh addObject:up];
+        }
+        [pending unionSet:keys];
     }
     if (!fresh.count) return;
+    void (^finish)(BOOL) = ^(BOOL sent) {
+        @synchronized (self) {
+            [pending minusSet:keys];
+            if (!sent) return;
+            NSMutableDictionary *versions = [self.notifiedVersions mutableCopy];
+            NSDictionary *active = LCOrbitUpdateEngine.updates;
+            for (NSDictionary *up in fresh) {
+                NSString *bid = up[@"bundleId"];
+                if ([active[bid][@"latestVersion"] isEqual:up[@"latestVersion"]])
+                    versions[bid] = up[@"latestVersion"];
+            }
+            UpdateWrite(kNotifiedVersionsKey, versions);
+        }
+    };
 
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
     void (^schedule)(void) = ^{
+        if (![self notifyEnabled] || !LCOrbitModulesEnabled()) { finish(NO); return; }
+        NSDictionary *active = LCOrbitUpdateEngine.updates;
+        for (NSDictionary *up in fresh.copy) {
+            if (![active[up[@"bundleId"]][@"latestVersion"] isEqual:up[@"latestVersion"]])
+                [fresh removeObject:up];
+        }
+        if (!fresh.count) { finish(NO); return; }
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = @"有应用可以更新";
         NSMutableArray<NSString *> *lines = [NSMutableArray array];
@@ -66,10 +84,7 @@ static NSString *const kNotifyEnabledKey = @"LCFloatingMenu.updateNotifyEnabled"
                                                                              content:content
                                                                              trigger:nil];
         [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
-            if (error) return;
-            for (NSDictionary *up in fresh)
-                [self setNotifiedVersion:OrbitSearchSafeString(up[@"latestVersion"])
-                               forBundle:OrbitSearchSafeString(up[@"bundleId"])];
+            finish(!error);
         }];
     };
 
@@ -81,12 +96,12 @@ static NSString *const kNotifyEnabledKey = @"LCFloatingMenu.updateNotifyEnabled"
             schedule();
             return;
         }
-        if (status == UNAuthorizationStatusDenied) return;
+        if (status == UNAuthorizationStatusDenied) { finish(NO); return; }
         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert |
                                                   UNAuthorizationOptionBadge |
                                                   UNAuthorizationOptionSound)
                               completionHandler:^(BOOL granted, NSError *error) {
-            if (granted) schedule();
+            if (granted) schedule(); else finish(NO);
         }];
     }];
 }

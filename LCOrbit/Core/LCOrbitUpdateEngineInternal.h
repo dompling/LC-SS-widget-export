@@ -447,3 +447,20 @@ static inline NSDictionary *OrbitSelectRelease(NSArray *releases, BOOL requireAs
 static inline BOOL OrbitCandidateAutoBindAllowed(NSString *assetKind, NSString *downloadURL) {
     return [assetKind isEqualToString:@"ipa"] && downloadURL.length > 0;
 }
+
+static inline void OrbitMergeUpdate(NSMutableDictionary *found, NSDictionary *entry) {
+    NSString *bid = OrbitSearchSafeString(entry[@"bundleId"]);
+    NSString *version = OrbitSearchSafeString(entry[@"latestVersion"]);
+    if (!bid.length || !version.length) return;
+    @synchronized (found) {
+        NSDictionary *old = found[bid];
+        NSComparisonResult order = OrbitVMCompareVersions(version, old[@"latestVersion"]);
+        if (old && order == NSOrderedAscending) return;
+        if (old && order == NSOrderedSame) {
+            NSInteger priority = [entry[@"kind"] integerValue] - [old[@"kind"] integerValue];
+            if (priority < 0 || (priority == 0 &&
+                [entry[@"sourceURL"] compare:old[@"sourceURL"] ?: @""] != NSOrderedAscending)) return;
+        }
+        found[bid] = entry;
+    }
+}

@@ -2294,13 +2294,14 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
         FMUpdateLifecycleObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification * _Nonnull note) {
             FMManager *manager=weakSelf;if(!manager) return;
             // 宿主真正进入前台才装角标宿主并跑自动检测；后台不初始化。
-            if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive) LCOrbitStartUpdateHost();
+            if(FMHostUI() && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) LCOrbitStartUpdateHost();
             [manager checkOrbUpdateIfNeeded];
         }];
     }
     if(!FMUpdateBackgroundObserver) {
         FMUpdateBackgroundObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification * _Nonnull note) {
-            if(!BoolPref(@"autoCheckUpdate",YES)) return;
+            if(!FMHostUI() || !LCOrbitModulesEnabled() || !BoolPref(@"autoCheckUpdate",YES) ||
+               [LCOrbitUpdateEngine autoCheckIntervalHours]<=0) return;
             // 进后台：申请一小段执行窗口跑一次轻量检测
             // （只查已安装源与已绑定 GitHub 仓库；失败整轮丢弃，不动旧红点）。
             __block UIBackgroundTaskIdentifier task=UIBackgroundTaskInvalid;
@@ -2311,13 +2312,15 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
                     task=UIBackgroundTaskInvalid;
                 }
             }];
-            [LCOrbitUpdateEngine checkLightWithCompletion:^(NSDictionary *summary) {
-                (void)summary;
+            void (^finish)(void)=^{
                 if(task!=UIBackgroundTaskInvalid) {
                     [UIApplication.sharedApplication endBackgroundTask:task];
                     task=UIBackgroundTaskInvalid;
                 }
-            }];
+            };
+            if(task!=UIBackgroundTaskInvalid && ![LCOrbitUpdateEngine checkLightWithCompletion:^(NSDictionary *summary) {
+                dispatch_async(dispatch_get_main_queue(),finish);
+            }]) finish();
         }];
     }
     [self syncScreenAwakeState];
@@ -2327,7 +2330,7 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
     [self scheduleAppearanceCheck];
     [self checkOrbUpdateIfNeeded];
     // 冷启动时 DidBecomeActive 可能已经错过，这里补一次角标宿主安装。
-    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)
+    if(FMHostUI() && UIApplication.sharedApplication.applicationState==UIApplicationStateActive)
         LCOrbitStartUpdateHost();
     if(FMHostUI()) {
         [self checkAutoLaunchLastAppIfNeeded];
@@ -2629,6 +2632,7 @@ static NSInteger FMUpdateIntervalHours(void) {
     // 自动检测间隔跟设置页「检测间隔」同一个键（小时，0=手动）。
     NSInteger intervalHours=FMUpdateIntervalHours();
     if(intervalHours<=0) return;
+    if(FMHostUI()) [LCOrbitUpdateEngine checkIfDueWithTrigger:@"auto" progress:nil completion:nil];
     NSTimeInterval interval=(NSTimeInterval)intervalHours*3600;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
     NSTimeInterval last=[defaults doubleForKey:FMUpdateCacheTime];
@@ -2636,8 +2640,6 @@ static NSInteger FMUpdateIntervalHours(void) {
     if(last>0 && now>=last && now-last<(success>=last?interval:MIN(interval,FMUpdateRetryInterval))) return;
     self.orbUpdateChecking=YES;
     [defaults setDouble:now forKey:FMUpdateCacheTime];
-    // 顺带跑一次应用更新自动检测（引擎内部按同一间隔节流）。
-    [LCOrbitUpdateEngine checkIfDueWithTrigger:@"auto" progress:nil completion:nil];
     __weak typeof(self) weakSelf=self;
     FMFetchUpdateRelease(12,^(NSDictionary *release,NSError *error,NSUInteger sequence) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -7643,6 +7645,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
     __weak typeof(self) weakSelf=self;
     [alert addAction:[UIAlertAction actionWithTitle:@"接管" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         SetPref(@"lcucTakenOver",@YES);
+        if(FMHostUI()) LCOrbitStartUpdateHost();
         [weakSelf rebuild];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -7853,7 +7856,7 @@ static BOOL sHasAttemptedAutoLaunch=NO;
         [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ]];
     self.contentScroll=scroll;
-    if([self.sectionKey isEqualToString:@"apps"]) {
+    if([self.sectionKey isEqualToString:@"apps"] && LCOrbitModulesEnabled()) {
         // 右上角图标进「更新设置」页（无标题）
         UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration
             configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold];

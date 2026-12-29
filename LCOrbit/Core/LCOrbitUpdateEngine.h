@@ -5,6 +5,8 @@
 FOUNDATION_EXPORT NSString *const LCOrbitUpdatesDidChangeNotification;
 
 @interface LCOrbitUpdateEngine : NSObject
++ (NSInteger)checkScope;
++ (NSInteger)autoCheckIntervalHours;
 + (NSDictionary<NSString *, NSString *> *)legacyKeyMap;
 + (NSArray<NSDictionary *> *)installedApps;
 + (NSDictionary<NSString *, NSDictionary *> *)updates;
