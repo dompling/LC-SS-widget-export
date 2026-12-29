@@ -19,7 +19,7 @@ typedef NS_ENUM(NSInteger, LCOrbitPetPlacement) {
 - (instancetype)initWithFrame:(CGRect)frame placement:(LCOrbitPetPlacement)placement;
 + (CGFloat)preferredCapSideForCurrentPetSize;
 - (void)reloadFromRuntime;
-- (void)wakePet;
+@property(nonatomic,readonly) LCOrbitPetPosition position;
 @end
 
 NS_ASSUME_NONNULL_END

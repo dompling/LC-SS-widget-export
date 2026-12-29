@@ -66,6 +66,10 @@ int main(int argc, const char **argv) {
         assert([LCOrbitDockExpandFormLabel(YES) isEqual:@"宠物"]);
         LCOrbitPetStateMachine *machine = [[LCOrbitPetStateMachine alloc] initWithPet:pet nowMs:0];
         assert([machine evaluateAtMs:0].state == LCOrbitPetLogicalStateIdle);
+        assert([machine evaluateAtMs:0].mirrored);
+        pet.spriteVersion = 1;
+        assert(![machine evaluateAtMs:0].mirrored);
+        pet.spriteVersion = 0;
         assert([machine evaluateAtMs:10000].dockedHidden);
         assert([machine evaluateAtMs:15449].dockedHidden);
         assert([machine evaluateAtMs:15450].state == LCOrbitPetLogicalStatePeeking);
@@ -87,7 +91,7 @@ int main(int argc, const char **argv) {
         assert([machine evaluateAtMs:49000].position == LCOrbitPetPositionVisible);
         machine.onLeft = NO;
         [machine setDragging:NO nowMs:50000];
-        assert([machine evaluateAtMs:50001].mirrored && ![machine evaluateAtMs:59999].dockedHidden);
+        assert(![machine evaluateAtMs:50001].mirrored && ![machine evaluateAtMs:59999].dockedHidden);
         assert([machine evaluateAtMs:60000].dockedHidden);
         machine.hideDelaySec = 0;
         assert([machine evaluateAtMs:60001].position == LCOrbitPetPositionVisible);

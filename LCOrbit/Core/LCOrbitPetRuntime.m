@@ -184,10 +184,9 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
 @end
 
 CGFloat LCOrbitPetCenterX(LCOrbitPetPosition position, BOOL left, CGFloat width, CGFloat size) {
-    CGFloat inset = size * 0.5 + 6;
-    if (position == LCOrbitPetPositionDocked) inset = -size * 0.1;
-    if (position == LCOrbitPetPositionPeeking) inset = size * 0.35;
-    return left ? inset : width - inset;
+    if (position == LCOrbitPetPositionDocked) return left ? -size * 0.1 : width + size * 0.1;
+    if (position == LCOrbitPetPositionPeeking) return left ? size * 0.35 : width - size * 0.35;
+    return left ? size * 0.5 + 6 : width - size * 0.5 - 6;
 }
 
 @implementation LCOrbitPetStateSnapshot
@@ -228,7 +227,7 @@ CGFloat LCOrbitPetCenterX(LCOrbitPetPosition position, BOOL left, CGFloat width,
 - (LCOrbitPetStateSnapshot *)evaluateAtMs:(double)nowMs {
     LCOrbitPetStateSnapshot *snap = [LCOrbitPetStateSnapshot new];
     snap.petSizePt = (CGFloat)LCOrbitClampPetSize(_petSize);
-    snap.mirrored = !_onLeft;
+    snap.mirrored = _onLeft && _pet.spriteVersion == 0;
     snap.loopClip = YES;
     snap.alertTint = LCOrbitPetAlertTintNone;
 

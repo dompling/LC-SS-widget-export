@@ -130,12 +130,6 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     [self _stepAtTime:CACurrentMediaTime()];
 }
 
-- (void)wakePet {
-    CFTimeInterval now = CACurrentMediaTime();
-    [_machine resetTimersAtMs:now * 1000.0];
-    [self _stepAtTime:now];
-}
-
 - (void)reloadFromRuntime {
     LCOrbitInstalledPet *pet = [LCOrbitPetRuntime sharedRuntime].activePet;
     double nowMs = CACurrentMediaTime() * 1000.0;
