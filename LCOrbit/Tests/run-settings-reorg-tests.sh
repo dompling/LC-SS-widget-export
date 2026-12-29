@@ -65,5 +65,14 @@ for item in ['@"自动检测更新"', '@"立即检测"', '@"检测间隔"', '@"�
 for item in ['@"备份目录"', '@"立即备份"', '@"恢复备份"', '@"校验备份"', '@"自定义"', '@"WebDAV"', '@"侧载信息备份"']:
     assert item in bak, f"Backup center missing {item}"
 
+# 5. 应用管理列表的行必须真的入栈（曾经漏掉 [group addArrangedSubview:row]，整页空白点不进详情）
+detail = (root / "LCOrbit/Core/LCOrbitAppDetailVC.m").read_text()
+assert "[group addArrangedSubview:row];" in manage_body, "managePage rows must be added to the stack"
+assert "action:@selector(openAppDetail:)" in manage_body, "managePage rows must open the App detail page"
+for item in ['@"收藏"', '@"离开 LC 自动画中画"', '@"兼容性启动方式"', '@"GitHub 仓库"', '@"检测渠道"',
+            '@"忽略此 App"', '@"忽略此版本"', '@"立即检测更新"', '@"独立设置"', '@"启用独立设置"',
+            '@"微珠透明度"', '@"双击展开（游戏防误触）"', '@"当前 App 切换前确认"']:
+    assert item in detail, f"App detail missing {item}"
+
 print("Settings Center static layout contracts: PASS")
 PY
