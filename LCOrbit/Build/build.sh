@@ -108,6 +108,10 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitBackupZip.m" \
     "$ROOT/LCFloatingMenu/LCFloatingMenu.m" \
     -o "$OUT"
+# iOS dlopen 要求 dylib 带有效签名；没签会报 "code signature invalid"（以前
+# 只靠 LC 装的时候重签，单独 dlopen 就失败）。跟 LCUpdateChecker/build.sh 一致，
+# 这里用 adhoc 签名，免得每次手动补。
+codesign --force --sign - "$OUT"
 file "$OUT"
 xcrun lipo -info "$OUT"
 sh "$ROOT/LCOrbit/Tests/verify.sh" "$OUT"
