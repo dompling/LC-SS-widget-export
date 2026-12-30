@@ -4,6 +4,12 @@
 #import <float.h>
 #import "LCOrbit/Core/LCOrbitCore.h"
 #import "LCOrbit/Core/LCOrbitStorage.h"
+#import "LCOrbit/Core/LCOrbitUpdateBadge.h"
+#import "LCOrbit/Core/LCOrbitUpdateEngine.h"
+#import "LCOrbit/Core/LCOrbitUpdateInstall.h"
+#import "LCOrbit/Core/LCOrbitBackupZip.h"
+#import "LCOrbit/Core/LCOrbitPetBeadView.h"
+#import "LCOrbit/Core/LCOrbitAppDetailVC.h"
 #import "LCOrbit/Core/LCOrbitGuestService.h"
 #import "LCOrbit/Core/LCOrbitMultitask.h"
 #import "LCOrbit/Core/LCOrbitTaskSwitcher.h"
@@ -41,6 +47,8 @@
 - (void)loadAppsScroll;
 - (void)persistAppsScroll;
 - (void)draw;
+- (void)drawOrb;
+- (void)managePage:(UIStackView *)stack;
 - (void)toggle;
 - (void)completeDrawerMorphNow;
 - (void)buildPanel;
@@ -2011,6 +2019,382 @@ static void RunTests(void) {
         NSLog(@"DRAWER_TESTS_DONE failures=%lu",(unsigned long)failures);
     });
 }
+@interface LCOrbitPetBeadView (FixtureClock)
+- (void)_stepAtTime:(CFTimeInterval)time;
+@end
+
+static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
+    FMManager *manager = [FMManager new];
+    manager.window = view.window;
+    manager.overlayView = [[UIView alloc] initWithFrame:view.bounds];
+    [view addSubview:manager.overlayView];
+    manager.orbY = .5;
+    manager.left = YES;
+    manager.apps = @[@{@"title":@"Example", @"bundle":@"test.orbit", @"path":@"Example.app",
+        @"folder":folder, @"identity":@"private/Example.app", @"launchable":@YES}];
+    manager.settingsNavigation = [[UINavigationController alloc] initWithRootViewController:[UIViewController new]];
+    UIImage *art = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(96,96)]
+        imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [UIColor.systemOrangeColor setFill];
+            [context fillRect:CGRectMake(0,0,96,96)];
+        }];
+    NSData *png = UIImagePNGRepresentation(art);
+    [png writeToFile:[folder stringByAppendingPathComponent:@"LCAppIconLight.png"] atomically:YES];
+    UIStackView *stack = [UIStackView new];
+    [manager managePage:stack];
+    UIControl *row = nil;
+    for (UIView *item in Views(stack)) {
+        if ([item.accessibilityIdentifier hasPrefix:@"fm.manage.row."]) row = (UIControl *)item;
+    }
+    UIImageView *listIcon = (UIImageView *)[row viewWithTag:9233].subviews.firstObject;
+    Check(@"list-loads-cached-art", [listIcon isKindOfClass:UIImageView.class] && listIcon.image && !listIcon.image.isSymbolImage, nil);
+    [row sendActionsForControlEvents:UIControlEventTouchUpInside];
+    LCOrbitAppDetailVC *detail = (LCOrbitAppDetailVC *)manager.settingsNavigation.topViewController;
+    if (![detail isKindOfClass:LCOrbitAppDetailVC.class]) {
+        Check(@"opens-detail", NO, nil);
+        [manager.overlayView removeFromSuperview];
+        return;
+    }
+    [detail loadViewIfNeeded];
+    [detail.view layoutIfNeeded];
+    UIImageView *detailIcon = (UIImageView *)detail.appIconView.subviews.firstObject;
+    Check(@"detail-reuses-list-art", detailIcon.image && detailIcon.image.CGImage == listIcon.image.CGImage &&
+        !detail.appIconView.userInteractionEnabled && CGRectGetWidth(detail.appIconView.bounds) == 42, nil);
+    for (NSString *channel in @[@"auto", @"source", @"github", @"bound"]) {
+        if ([channel isEqual:@"bound"]) [LCOrbitUpdateBinding bindRepo:@"fixture/test" bundleID:@"test.orbit"];
+        else [LCOrbitUpdateBinding setChannel:channel bundleID:@"test.orbit"];
+        [detail updateSettingsTheme:[detail valueForKey:@"theme"]];
+        UIControl *check = (UIControl *)[detail.view viewWithTag:9742];
+        BOOL enabled = ![channel isEqual:@"github"];
+        Check([@"detail-check-" stringByAppendingString:channel], check && check.enabled == enabled &&
+            [check.accessibilityLabel hasSuffix:enabled ? @"检测" : @"需先绑定仓库"] &&
+            [[check actionsForTarget:detail forControlEvent:UIControlEventTouchUpInside] containsObject:@"checkUpdate"], nil);
+    }
+    [LCOrbitUpdateBinding unbindBundleID:@"test.orbit"];
+    [LCOrbitUpdateBinding setChannel:@"auto" bundleID:@"test.orbit"];
+    NSString *petFolder = [LCOrbitPetStore.defaultStorageDirectory stringByAppendingPathComponent:@"otter"];
+    NSString *assets = [petFolder stringByAppendingPathComponent:@"assets"];
+    [NSFileManager.defaultManager createDirectoryAtPath:assets withIntermediateDirectories:YES attributes:nil error:NULL];
+    [png writeToFile:[assets stringByAppendingPathComponent:@"idle.png"] atomically:YES];
+    NSDictionary *theme = @{@"schemaVersion":@1, @"id":@"otter", @"version":@"1", @"author":@"test",
+        @"viewBox":@{@"x":@0, @"y":@0, @"width":@96, @"height":@96}, @"states":@{@"idle":@[@"idle.png"]}};
+    [[NSJSONSerialization dataWithJSONObject:theme options:0 error:NULL]
+        writeToFile:[petFolder stringByAppendingPathComponent:@"theme.json"] atomically:YES];
+    LCOrbitPetRuntime *runtime = LCOrbitPetRuntime.sharedRuntime;
+    [runtime selectInstalledPet:[LCOrbitPetStore inspectFolderAtPath:petFolder] enableBeadForm:YES];
+    [UIView performWithoutAnimation:^{
+        [manager drawOrb];
+        LCOrbitPetBeadView *pet = [manager valueForKey:@"beadPet"];
+        CGFloat width = view.bounds.size.width, size = manager.orb.bounds.size.width;
+        CFTimeInterval now = CACurrentMediaTime();
+        [pet _stepAtTime:now+11];
+        Check(@"pet-docks-outside-left", pet.onLeft && fabs(manager.orb.center.x + size*.1) < .01, nil);
+        [manager.orb sendActionsForControlEvents:UIControlEventTouchDown];
+        [manager.orb sendActionsForControlEvents:UIControlEventTouchUpInside];
+        Check(@"pet-docked-tap-stays-hidden", !manager.isOpen && pet.position == LCOrbitPetPositionDocked && manager.orb.center.x < 0, nil);
+        [pet _stepAtTime:now+17];
+        Check(@"pet-peeks-left", fabs(manager.orb.center.x-size*.35) < .01, nil);
+        [manager.orb sendActionsForControlEvents:UIControlEventTouchDown];
+        [manager.orb sendActionsForControlEvents:UIControlEventTouchUpInside];
+        Check(@"pet-peeking-tap-keeps-timer", !manager.isOpen && pet.position == LCOrbitPetPositionPeeking && fabs(manager.orb.center.x-size*.35) < .01, nil);
+        FixturePan *pan = [FixturePan new];
+        pan.fixtureState = UIGestureRecognizerStateBegan;
+        [manager pan:pan];
+        pan.fixtureState = UIGestureRecognizerStateChanged;
+        pan.fixtureTranslation = CGPointMake(width,0);
+        [manager pan:pan];
+        pan.fixtureState = UIGestureRecognizerStateEnded;
+        [manager pan:pan];
+        Check(@"pet-crosses-to-right", !pet.onLeft && !manager.left && fabs(manager.orb.center.x-width+size*.5+6) < .01, nil);
+        [pet _stepAtTime:now+11];
+        Check(@"pet-docks-outside-right", fabs(manager.orb.center.x-width-size*.1) < .01, nil);
+        [pet _stepAtTime:now+17];
+        Check(@"pet-peeks-right", fabs(manager.orb.center.x-width+size*.35) < .01, nil);
+        [pet _stepAtTime:now+19];
+        Check(@"pet-retracts-right", fabs(manager.orb.center.x-width-size*.1) < .01, nil);
+        manager.overlayView.bounds = CGRectMake(12,0,width-60,view.bounds.size.height);
+        [manager drawOrb];
+        pet = [manager valueForKey:@"beadPet"];
+        CGFloat right = CGRectGetMaxX(manager.overlayView.bounds);
+        Check(@"pet-visible-in-offset-host", fabs(manager.orb.center.x-right+size*.5+6) < .01, nil);
+        [pet _stepAtTime:CACurrentMediaTime()+11];
+        Check(@"pet-dock-in-offset-host", fabs(manager.orb.center.x-right-size*.1) < .01, nil);
+        manager.orbPreviewHost = [[UIView alloc] initWithFrame:view.bounds];
+        [manager refreshOrbPreview];
+        UIView *preview = manager.orbPreviewHost.subviews.firstObject;
+        LCOrbitPetBeadView *previewPet = (LCOrbitPetBeadView *)preview.subviews.firstObject;
+        [previewPet _stepAtTime:now+11];
+        Check(@"settings-preview-docks-right", fabs(preview.center.x-width-size*.1) < .01, nil);
+    }];
+    [manager.overlayView removeFromSuperview];
+    [runtime selectInstalledPet:nil enableBeadForm:NO];
+}
+
+@interface LCAppBannerRootView : UIView
+@end
+@implementation LCAppBannerRootView
+@end
+
+@interface LCAppIconCell : UICollectionViewCell
+@end
+@implementation LCAppIconCell
+@end
+
+@interface LCAppInfo : NSObject
+@property(nonatomic,strong) UIImage *art;
+@property(nonatomic,copy) NSString *bundlePath;
+@property(nonatomic,copy) NSString *identifier;
+@property(nonatomic,assign) BOOL success;
+@end
+@implementation LCAppInfo
+- (NSString *)bundleIdentifier { return self.identifier ?: @"test.orbit"; }
+- (void)patchExecAndSignIfNeedWithCompletionHandler:(void(^)(bool,NSString *))completion
+                                   progressHandler:(void(^)(NSProgress *))progress forceSign:(BOOL)force {
+    completion(self.success, self.success ? nil : @"failed");
+}
+- (UIImage *)iconIsDarkIcon:(BOOL)dark { return self.art; }
+@end
+
+@interface LCOrbitGridModelFixture : NSObject
+@property(nonatomic,strong) LCAppInfo *appInfo;
+@end
+@implementation LCOrbitGridModelFixture
+- (NSString *)displayName { return @"Example - Name"; }
+@end
+
+@interface LCUITweakHelper : NSObject
+@end
+@implementation LCUITweakHelper
++ (NSArray *)apps {
+    static LCOrbitGridModelFixture *model;
+    if (!model) {
+        model = [LCOrbitGridModelFixture new];
+        model.appInfo = [LCAppInfo new];
+        model.appInfo.art = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(64,64)]
+            imageWithActions:^(UIGraphicsImageRendererContext *context) { [context fillRect:CGRectMake(0,0,64,64)]; }];
+    }
+    return @[model];
+}
+@end
+
+static UIView *UpdateOverlay(UIView *view, NSString *name) {
+    for (UIView *child in view.subviews) if ([child isKindOfClass:NSClassFromString(name)]) return child;
+    return nil;
+}
+
+static void RunOfficialInstallChecks(NSString *documents, void (^done)(void)) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSMutableDictionary *updates = [NSMutableDictionary dictionary];
+    for (NSString *bundle in @[@"test.first", @"test.second"]) {
+        NSString *folder = [documents stringByAppendingPathComponent:[@"Applications/" stringByAppendingString:
+            [bundle stringByAppendingPathExtension:@"app"]]];
+        [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSDictionary *original = @{@"CFBundleIdentifier":bundle, @"CFBundleVersion":@"1"};
+        [original writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+        NSString *path = [documents stringByAppendingPathComponent:[bundle stringByAppendingPathExtension:@"ipa"]];
+        LCOrbitBackupZipWriter *writer = [[LCOrbitBackupZipWriter alloc] initWithPath:path];
+        NSDictionary *package = @{@"CFBundleIdentifier":bundle, @"CFBundleVersion":@"2"};
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:package format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+        [writer addData:data name:@"Payload/Example.app/Info.plist" mode:0600];
+        [writer finish];
+        updates[bundle] = @{@"bundleId":bundle, @"appName":bundle, @"localVersion":@"1", @"latestVersion":@"2",
+            @"downloadURL":[NSURL fileURLWithPath:path].absoluteString, @"kind":@2};
+    }
+    [LCOrbitStorage setObject:updates forKey:@"updates" module:@"LCOrbit.module.update"];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block NSUInteger count = 0;
+    __block BOOL success = NO;
+    NSMutableArray *submitted = [NSMutableArray array];
+    id observer = [center addObserverForName:@"InstallAppNotification" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        NSURL *file = note.object[@"url"];
+        [submitted addObject:file];
+        NSDictionary *package = [LCOrbitUpdateEngine ipaInfoAtPath:file.path];
+        NSString *bundle = package[@"CFBundleIdentifier"];
+        NSString *folder = [documents stringByAppendingPathComponent:[@"Applications/" stringByAppendingString:
+            [bundle stringByAppendingPathExtension:@"app"]]];
+        count++;
+        Check(@"official-local-url", file.isFileURL && [bundle isEqual:count == 3 ? @"test.second" : @"test.first"], bundle);
+        NSString *old = [folder stringByAppendingFormat:@".old-%lu",(unsigned long)count];
+        [files moveItemAtPath:folder toPath:old error:NULL];
+        [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+        [package writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+        LCAppInfo *info = [LCAppInfo new];
+        info.bundlePath = folder;
+        info.identifier = bundle;
+        info.success = success;
+        [info patchExecAndSignIfNeedWithCompletionHandler:^(bool result, NSString *error) {
+            Check(@"official-result-forwarded", result == success, nil);
+            [@{@"installationDate":NSDate.date} writeToFile:[folder stringByAppendingPathComponent:@"LCAppInfo.plist"] atomically:YES];
+        } progressHandler:nil forceSign:NO];
+    }];
+    [LCOrbitUpdateInstall toggleBatch:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        Check(@"official-failure-stops-batch", count == 1 && !LCOrbitUpdateInstall.busy &&
+            ![LCOrbitStorage objectForKey:@"versionMap" module:@"LCOrbit.module.update"][@"test.first"], @(count));
+        NSString *folder = [documents stringByAppendingPathComponent:@"Applications/test.first.app"];
+        [files removeItemAtPath:folder error:NULL];
+        [files moveItemAtPath:[folder stringByAppendingString:@".old-1"] toPath:folder error:NULL];
+        success = YES;
+        [LCOrbitUpdateInstall toggleBatch:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [center removeObserver:observer];
+            Check(@"official-two-verified-updates", count == 3 && !LCOrbitUpdateInstall.busy &&
+                !LCOrbitUpdateEngine.updates.count, @(count));
+            BOOL removed = YES;
+            for (NSURL *file in submitted) if ([files fileExistsAtPath:file.path]) removed = NO;
+            Check(@"official-temporary-ipa-cleaned", removed && submitted.count == 3, nil);
+            done();
+        });
+    });
+}
+
+static void RunUpdateIntegration(UIView *view) {
+    LCOrbitPreferences *preferences = LCOrbitStorage.preferences;
+    [preferences setBool:NO forKey:@"LCFloatingMenu.builtinSourcesEnabled"];
+    [preferences setBool:NO forKey:@"LCFloatingMenu.updateNotifyEnabled"];
+    [preferences setInteger:0 forKey:@"LCFloatingMenu.updateCheckScope"];
+    NSString *documents = EvidencePath.stringByDeletingLastPathComponent;
+    NSString *folder = [documents stringByAppendingPathComponent:@"Applications/Example.app"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSDictionary *original = @{@"CFBundleIdentifier":@"test.orbit", @"CFBundleVersion":@"1"};
+    NSDictionary *package = @{@"CFBundleIdentifier":@"test.orbit", @"CFBundleVersion":@"2"};
+    [original writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+    RunPetAndDetailChecks(view, folder);
+    LCOrbitBackupZipWriter *writer = [[LCOrbitBackupZipWriter alloc] initWithPath:[documents stringByAppendingPathComponent:@"Example.ipa"]];
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:package format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+    Check(@"local-package", [writer addData:data name:@"Payload/Example.app/Info.plist" mode:0600] && [writer finish], nil);
+    UINavigationBar *bar = [[UINavigationBar alloc] initWithFrame:CGRectMake(0, 50, 390, 50)];
+    UINavigationItem *item = [[UINavigationItem alloc] initWithTitle:NSLocalizedString(@"lc.appList.myApps",nil)];
+    UIBarButtonItem *host = [[UIBarButtonItem alloc] initWithTitle:@"Host" style:UIBarButtonItemStylePlain target:nil action:NULL];
+    UIBarButtonItemGroup *group = [host creatingFixedGroup];
+    item.trailingItemGroups = @[group];
+    bar.items = @[item];
+    [view addSubview:bar];
+    UINavigationBar *gridBar = [[UINavigationBar alloc] initWithFrame:CGRectMake(0, 100, 390, 50)];
+    UINavigationItem *gridItem = [[UINavigationItem alloc] initWithTitle:item.title];
+    UIBarButtonItem *link = [[UIBarButtonItem alloc] initWithTitle:@"Link" style:UIBarButtonItemStylePlain target:nil action:NULL];
+    gridItem.rightBarButtonItems = @[link];
+    gridBar.items = @[gridItem];
+    [view addSubview:gridBar];
+    LCAppIconCell *cell = [[LCAppIconCell alloc] initWithFrame:CGRectMake(0,170,90,100)];
+    LCOrbitGridModelFixture *model = LCUITweakHelper.apps.firstObject;
+    UIImageView *gridImage = [[UIImageView alloc] initWithFrame:CGRectMake(8,8,64,64)];
+    gridImage.image = [model.appInfo iconIsDarkIcon:NO];
+    cell.accessibilityLabel = model.displayName;
+    [cell.contentView addSubview:gridImage];
+    [view addSubview:cell];
+    LCAppBannerRootView *banner = [[LCAppBannerRootView alloc] initWithFrame:CGRectMake(0,290,320,90)];
+    UILabel *versionLabel = [UILabel new];
+    versionLabel.text = @"1 - test.orbit";
+    [banner addSubview:versionLabel];
+    [banner addSubview:[[UIImageView alloc] initWithFrame:CGRectMake(8,8,60,60)]];
+    [view addSubview:banner];
+    LCOrbitStartUpdateHost();
+    LCOrbitStartUpdateHost();
+    Check(@"uikit-toolbar-preserved", gridItem.rightBarButtonItems.count == 2 && gridItem.rightBarButtonItems.firstObject == link, nil);
+    gridItem.rightBarButtonItems = @[link];
+    LCOrbitRefreshUpdateBadges();
+    LCOrbitRefreshUpdateBadges();
+    Check(@"uikit-toolbar-rebuilt-once", gridItem.rightBarButtonItems.count == 2 && gridItem.rightBarButtonItems.firstObject == link, nil);
+    Check(@"single-host-group-preserved", item.trailingItemGroups.count == 2 && [item.trailingItemGroups containsObject:group], nil);
+    UIButton *button = (UIButton *)item.trailingItemGroups.firstObject.barButtonItems.firstObject.customView;
+    Check(@"empty-queue-check-enabled", button.enabled && [button.accessibilityLabel isEqual:@"立即检测"], nil);
+    __block NSUInteger requests = 0;
+    __block NSString *scenario = @"busy";
+    __block NSMutableDictionary *cancelledTicket = nil;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block NSUInteger duplicateSubmissions = 0;
+    id duplicateObserver = [center addObserverForName:@"InstallAppNotification" object:nil queue:NSOperationQueue.mainQueue
+        usingBlock:^(NSNotification *note) { duplicateSubmissions++; }];
+    id observer = [center addObserverForName:@"LCOrbit.InstallRequest" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        NSMutableDictionary *ticket = note.object;
+        if ([scenario isEqual:@"busy"]) {
+            ticket[@"status"] = @"busy";
+            return;
+        }
+        if ([scenario isEqual:@"cancel"]) {
+            ticket[@"status"] = @"accepted";
+            cancelledTicket = ticket;
+            return;
+        }
+        if ([scenario isEqual:@"failure"]) {
+            ticket[@"status"] = @"accepted";
+            cancelledTicket[@"status"] = @"installed";
+            [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbit.InstallResult" object:cancelledTicket];
+            Check(@"late-result-does-not-advance-new-queue", LCOrbitUpdateInstall.busy, nil);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [files removeItemAtURL:ticket[@"file"] error:NULL];
+                ticket[@"status"] = @"failed";
+                [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbit.InstallResult" object:ticket];
+            });
+            return;
+        }
+        requests++;
+        Check(@"validated-handoff", [ticket[@"bundle"] isEqual:@"test.orbit"] && [ticket[@"version"] isEqual:@"2"], nil);
+        ticket[@"status"] = @"accepted";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [files moveItemAtPath:folder toPath:[folder stringByAppendingString:@".old"] error:NULL];
+            [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+            [package writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+            [files removeItemAtURL:ticket[@"file"] error:NULL];
+            ticket[@"status"] = @"installed";
+            [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbit.InstallResult" object:ticket];
+        });
+    }];
+    [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        Check(@"local-update-visible", LCOrbitHasAppUpdates() && button.enabled, nil);
+        Check(@"banner-badge", UpdateOverlay(banner, @"LCOrbitUpdateBadge") != nil, nil);
+        Check(@"cached-grid-image-badge", UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") != nil, nil);
+        [cell prepareForReuse];
+        Check(@"grid-reuse-clears-overlays", !UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") &&
+            !UpdateOverlay(cell.contentView, @"LCOrbitIconMask"), nil);
+        gridImage.image = [UIImage systemImageNamed:@"app"];
+        LCOrbitRefreshUpdateBadges();
+        Check(@"grid-unknown-image-not-bound-by-title", !UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge"), nil);
+        gridImage.image = [model.appInfo iconIsDarkIcon:YES];
+        LCOrbitRefreshUpdateBadges();
+        Check(@"reconfigured-grid-badge", UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") != nil, nil);
+        [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            Check(@"busy-host-stops-queue", !LCOrbitUpdateInstall.busy && LCOrbitHasAppUpdates(), nil);
+            scenario = @"cancel";
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            Check(@"awaiting-host", LCOrbitUpdateInstall.busy && cancelledTicket != nil, nil);
+            UIView *gridMask = UpdateOverlay(cell.contentView, @"LCOrbitIconMask");
+            Check(@"grid-progress-mask", gridMask && !gridMask.hidden && CGRectEqualToRect(gridMask.frame, gridImage.frame), nil);
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+            Check(@"cancel-stops-queue", !LCOrbitUpdateInstall.busy && [cancelledTicket[@"cancelled"] boolValue], nil);
+            if (cancelledTicket) [files removeItemAtURL:cancelledTicket[@"file"] error:NULL];
+            scenario = @"failure";
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            Check(@"failed-install-keeps-badge", !LCOrbitUpdateInstall.busy && LCOrbitHasAppUpdates(), nil);
+            scenario = @"success";
+            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 7*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [center removeObserver:observer];
+            [center removeObserver:duplicateObserver];
+            Check(@"custom-host-never-double-posts", duplicateSubmissions == 0, @(duplicateSubmissions));
+            Check(@"single-install", requests == 1 && !LCOrbitUpdateInstall.busy, @(requests));
+            Check(@"installed-badge-removed", !LCOrbitHasAppUpdates(), nil);
+            Check(@"verified-version-recorded", [[LCOrbitStorage objectForKey:@"versionMap" module:@"LCOrbit.module.update"][@"test.orbit"][@"plist"] isEqual:@"2"], nil);
+            RunOfficialInstallChecks(documents, ^{
+            NSUInteger failures = 0;
+            for (NSDictionary *result in Results) if (![result[@"passed"] boolValue]) failures++;
+            NSDictionary *report = @{@"runtime":UIDevice.currentDevice.systemVersion, @"count":@(Results.count),
+                @"failures":@(failures), @"results":Results};
+            [[NSJSONSerialization dataWithJSONObject:report options:0 error:NULL] writeToFile:[EvidencePath stringByAppendingPathComponent:@"result.json"] atomically:YES];
+            });
+        });
+    });
+}
+
 @interface DrawerController : UIViewController @end
 @implementation DrawerController
 - (void)viewDidAppear:(BOOL)animated {
@@ -2018,6 +2402,10 @@ static void RunTests(void) {
     NSString *home=NSHomeDirectory();setenv("LC_HOME_PATH",home.UTF8String,1);EvidencePath=[home stringByAppendingPathComponent:@"Documents/DrawerEvidence"];
     [NSFileManager.defaultManager createDirectoryAtPath:EvidencePath withIntermediateDirectories:YES attributes:nil error:nil];
     Results=[NSMutableArray array];Managers=[NSMutableArray array];AutoPiPStates=[NSMutableDictionary dictionary];GitHubCompletions=[NSMutableArray array];NSMutableArray *apps=[NSMutableArray array];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--update-only"]) {
+        RunUpdateIntegration(self.view);
+        return;
+    }
     for(NSUInteger i=0;i<8;i++) {NSString *folder=[home stringByAppendingFormat:@"/Documents/Fixture%lu.app",(unsigned long)i];[NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];[@{@"CFBundleName":[NSString stringWithFormat:@"App %lu",(unsigned long)i]} writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];[apps addObject:@{@"folder":folder,@"title":[NSString stringWithFormat:@"App %lu",(unsigned long)i],@"identity":folder,@"path":folder,@"launchable":@YES}];}FixtureApps=apps;
     SwapClass(LCOrbitGuestService.class,@selector(installedApps),@selector(fixtureApps));SwapClass(LCOrbitGuestService.class,@selector(isCurrentGuest:),@selector(fixtureCurrent:));
     SwapClass(LCOrbitMultitask.class,@selector(isCurrentGuest:),@selector(fixtureCurrent:));SwapClass(LCOrbitMultitask.class,@selector(isRunningGuest:),@selector(fixtureRunning:));SwapClass(LCOrbitMultitask.class,@selector(closeGuest:error:),@selector(fixtureClose:error:));SwapClass(LCOrbitMultitask.class,@selector(isEnabled),@selector(fixtureEnabled));SwapClass(LCOrbitMultitask.class,@selector(setTaskSwitcherPresentation:error:),@selector(fixtureSetTaskSwitcherPresentation:error:));SwapClass(LCOrbitHost.class,@selector(isHostUI),@selector(fixtureHost));

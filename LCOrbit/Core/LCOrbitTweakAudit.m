@@ -1,7 +1,9 @@
 #import "LCOrbitTweakAudit.h"
+#import "LCOrbitTweakCenter.h"
 #import "LCOrbitLog.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitGuestService.h"
+#import "LCOrbitTweakPaths.h"
 #import <mach-o/dyld.h>
 #import <objc/message.h>
 #import <stdlib.h>
@@ -72,9 +74,11 @@ static void AuditSharedStorage(NSSet<NSString *> *images, NSMutableArray<NSStrin
     NSString *running=AuditRunningFloatingMenu(images);
     [lines addObject:[NSString stringWithFormat:@"shared-disk root=%@",tweakRoot]];
     [lines addObject:@"shared-disk scope=files-only; status is NOT a shared Guest load result"];
+    // 3.8.18 loads shared global tweaks from <tweakRoot>/global.
+    NSString *sharedGlobal=LCOrbitTweakGlobalDirectory(tweakRoot) ?: tweakRoot;
     NSError *error=nil;
     NSArray<NSString *> *entries=[NSFileManager.defaultManager
-        contentsOfDirectoryAtPath:tweakRoot error:&error];
+        contentsOfDirectoryAtPath:sharedGlobal error:&error];
     if(error) [lines addObject:[NSString stringWithFormat:
         @"shared-global read-error code=%ld",(long)error.code]];
     BOOL found=NO;
@@ -83,7 +87,7 @@ static void AuditSharedStorage(NSSet<NSString *> *images, NSMutableArray<NSStrin
         if(checked>=100) { [lines addObject:@"shared-global truncated=100"]; break; }
         if(![name hasSuffix:@".dylib"] && ![name hasSuffix:@".framework"] &&
            ![name hasSuffix:@".disabled"]) continue;
-        NSString *path=[tweakRoot stringByAppendingPathComponent:name];
+        NSString *path=[sharedGlobal stringByAppendingPathComponent:name];
         NSString *comparison=[name isEqualToString:@"LCFloatingMenu.dylib"] ?
             AuditBinaryComparison(path,running) : @"disk-present";
         [lines addObject:[NSString stringWithFormat:@"shared-global %@ %@",name,comparison]];
@@ -180,14 +184,34 @@ static void AuditItem(NSURL *url, BOOL recursive, NSString *scope,
     if(!root.length) {
         [lines addObject:@"error=global-tweak-root-unavailable"];
     } else {
+        // 3.8.18 scans <root>/global; 3.8.11 scans <root> directly.
+        NSString *globalDir=LCOrbitTweakGlobalDirectory(root) ?: root;
+        if(![globalDir isEqualToString:root])
+            [lines addObject:[NSString stringWithFormat:@"layout=global-subfolder root=%@",root]];
         NSError *error=nil;
         NSArray<NSURL *> *items=[NSFileManager.defaultManager
-            contentsOfDirectoryAtURL:[NSURL fileURLWithPath:root]
+            contentsOfDirectoryAtURL:[NSURL fileURLWithPath:globalDir]
             includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:0 error:&error];
         if(error) [lines addObject:[NSString stringWithFormat:@"global-dir-error code=%ld",
                                      (long)error.code]];
         for(NSURL *item in items)
             AuditItem(item,NO,@"global",images,lines,&count);
+        // 3.8.18 installs that still keep dylibs in the flat root: report them
+        // too (they are NOT loaded by 3.8.18, which is exactly what to surface).
+        if(![globalDir isEqualToString:root]) {
+            NSError *rootError=nil;
+            NSArray<NSURL *> *rootItems=[NSFileManager.defaultManager
+                contentsOfDirectoryAtURL:[NSURL fileURLWithPath:root]
+                includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:0 error:&rootError];
+            for(NSURL *item in rootItems) {
+                NSString *name=item.lastPathComponent;
+                if(![name hasSuffix:@".dylib"] && ![name hasSuffix:@".framework"] &&
+                   ![name hasSuffix:@".disabled"]) continue;
+                AuditItem(item,NO,@"root-not-loaded",images,lines,&count);
+            }
+        }
+        for(NSDictionary *addon in [LCOrbitTweakCenter externalAddOns])
+            AuditItem([NSURL fileURLWithPath:addon[@"path"]],NO,@"UIAddOns",images,lines,&count);
         NSString *selected=guest[@"LCTweakFolder"];
         if([selected isKindOfClass:NSString.class] && selected.length &&
            ![selected containsString:@"/"] && ![selected isEqualToString:@".."]) {

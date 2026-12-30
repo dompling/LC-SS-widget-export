@@ -2,16 +2,22 @@
 #import "LCOrbitHost.h"
 #import "LCOrbitStorage.h"
 #import "LCOrbitTweakAudit.h"
+#import "LCOrbitTweakPaths.h"
 #import <mach-o/dyld.h>
 #import <sys/stat.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <errno.h>
 
-static NSString *HostTweaksPath(void) {
+static NSString *HostTweaksRoot(void) {
     const char *home=getenv("LC_HOME_PATH");
     if(!home || !home[0]) return nil;
     return [[NSString stringWithUTF8String:home] stringByAppendingPathComponent:@"Documents/Tweaks"];
+}
+// 3.8.18 scans <root>/global; 3.8.11 scans <root> directly. Shareable
+// "global" tweaks live in whichever directory the running LC loads.
+static NSString *HostTweaksPath(void) {
+    return LCOrbitTweakGlobalDirectory(HostTweaksRoot());
 }
 static BOOL RegularFile(NSString *path) {
     struct stat st;
@@ -41,6 +47,10 @@ static NSSet<NSString *> *LoadedImages(void) {
 static NSString *SharedTweakRoot(void) {
     NSString *group=[LCOrbitHost appGroupPath];
     return group.length?[group stringByAppendingPathComponent:@"LiveContainer/Tweaks"]:nil;
+}
+// Same 3.8.18 layout rule for the shared app-group Tweaks directory.
+static NSString *SharedTweakGlobalRoot(void) {
+    return LCOrbitTweakGlobalDirectory(SharedTweakRoot());
 }
 static NSString *const AutomaticPluginNamesKey=@"LCFloatingMenu.autoSyncSharedPluginNames";
 static NSArray<NSString *> *AutomaticPluginNames(void) {
@@ -113,7 +123,7 @@ static BOOL SyncError(NSError **error,NSString *message) {
 }
 + (NSArray<NSDictionary *> *)pluginInventory {
     if(![LCOrbitHost isHostUI]) return @[];
-    NSString *privateRoot=HostTweaksPath(), *sharedRoot=SharedTweakRoot();
+    NSString *privateRoot=HostTweaksPath(), *sharedRoot=SharedTweakGlobalRoot();
     if(!privateRoot.length || !sharedRoot.length) return @[];
     NSFileManager *fm=NSFileManager.defaultManager;
     NSArray<NSString *> *privateEntries=[fm contentsOfDirectoryAtPath:privateRoot error:nil]?:@[];
@@ -172,7 +182,7 @@ static BOOL SyncError(NSError **error,NSString *message) {
 + (NSString *)applyShare:(BOOL)share names:(NSArray<NSString *> *)requested {
     @synchronized(self) {
     if(![LCOrbitHost isHostUI]) return @"只能从 LiveContainer 主界面管理共享插件。";
-    NSString *privateRoot=HostTweaksPath(), *sharedRoot=SharedTweakRoot();
+    NSString *privateRoot=HostTweaksPath(), *sharedRoot=SharedTweakGlobalRoot();
     if(!privateRoot.length || !sharedRoot.length)
         return @"无法访问私有插件目录或共享目录。";
     if(![requested isKindOfClass:NSArray.class] || requested.count==0)

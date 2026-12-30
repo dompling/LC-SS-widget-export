@@ -49,13 +49,18 @@ with tempfile.TemporaryDirectory(prefix="orbit-autosign-") as temporary:
     container = Path(capture("xcrun", "simctl", "get_app_container", udid, bid, "data"))
     report = container / "Documents/PluginAutoSignResult.txt"
     report.unlink(missing_ok=True)
-    subprocess.run(["xcrun", "simctl", "launch", udid, bid], check=False)
-    deadline = time.monotonic() + 20
-    while not report.exists() and time.monotonic() < deadline:
-        time.sleep(.2)
-    if not report.exists():
-        sys.exit("Auto-sign fixture produced no result")
-    result = report.read_text().split(" ", 2)
-    print("Auto-sign transaction:", result[2])
-    if int(result[1]) != 0:
-        sys.exit(1)
+    # Run the transaction twice: once with the 3.8.11 ZSign selector present,
+    # once with the 3.8.18 SecuritySigner selector present and the old one gone.
+    for mode in ("legacy", "modern"):
+        report.unlink(missing_ok=True)
+        env = dict(os.environ, SIMCTL_CHILD_ORBIT_SIGNER_MODE=mode)
+        subprocess.run(["xcrun", "simctl", "launch", udid, bid], check=False, env=env)
+        deadline = time.monotonic() + 20
+        while not report.exists() and time.monotonic() < deadline:
+            time.sleep(.2)
+        if not report.exists():
+            sys.exit(f"Auto-sign fixture produced no result ({mode} signer)")
+        result = report.read_text().split(" ", 2)
+        print(f"Auto-sign transaction [{mode} signer]:", result[2])
+        if int(result[1]) != 0:
+            sys.exit(1)

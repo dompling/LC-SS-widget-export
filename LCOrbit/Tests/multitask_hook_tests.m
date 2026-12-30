@@ -29,6 +29,23 @@ extern BOOL OrbitLegacyFinalHookOmitted(BOOL legacySceneOS, Class remoteClass, N
 - (void)hook__performUpdateWithoutActivation:(id)value {}
 @end
 
+@protocol UIApplicationDelegate <NSObject>
+- (NSUInteger)application:(id)application supportedInterfaceOrientationsForWindow:(id)window;
+@end
+@interface ParentDelegate : NSObject <UIApplicationDelegate>
+@end
+@implementation ParentDelegate
+- (NSUInteger)application:(id)application supportedInterfaceOrientationsForWindow:(id)window { return 1; }
+@end
+@interface ChildDelegate : ParentDelegate
+@end
+@implementation ChildDelegate
+@end
+static NSUInteger FMHooked_appDelegate_supportedInterfaceOrientations(id object, SEL selector, id application, id window) {
+    return 2;
+}
+#include "delegate.inc"
+
 int main(void) {
     @autoreleasepool {
         unsigned failures=0, assertions=0;
@@ -67,6 +84,11 @@ int main(void) {
         EXPECT(!OrbitLegacyFinalHookOmitted(YES,cls,@{@"reason":@"abi-mismatch",@"selector":@"_performUpdateWithoutActivation:"}));
         EXPECT(!OrbitLegacyFinalHookOmitted(YES,cls,@{@"reason":@"missing-class",@"selector":@"_performUpdateWithoutActivation:"}));
         EXPECT(!OrbitLegacyFinalHookOmitted(YES,OrbitHookAliasFixture.class,missingFinal));
+        ChildDelegate *child = [ChildDelegate new];
+        FMHookAppDelegate(child);
+        FMHookAppDelegate(child);
+        EXPECT([child application:nil supportedInterfaceOrientationsForWindow:nil] == 2);
+        EXPECT([[ParentDelegate new] application:nil supportedInterfaceOrientationsForWindow:nil] == 1);
         fprintf(stdout,"Multitask hook ABI tests: %u assertions, %u failures\n",assertions,failures);
         return failures?1:0;
     }

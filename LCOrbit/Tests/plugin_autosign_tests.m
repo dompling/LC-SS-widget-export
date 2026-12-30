@@ -5,6 +5,7 @@
 #import <stdbool.h>
 #import <stdlib.h>
 #import <string.h>
+#import <objc/runtime.h>
 #import "../Core/LCOrbitPluginUpdater.h"
 #import "../Core/LCOrbitHost.h"
 
@@ -20,25 +21,37 @@ static NSString *Destination;
 
 @interface LCUtils : NSObject
 + (NSData *)certificateData;
-+ (NSProgress *)signFilesWithZSignWithURLs:(NSArray<NSURL *> *)urls
-                        completionHandler:(void (^)(BOOL,NSError *))done;
 @end
 @implementation LCUtils
 + (NSData *)certificateData { return HasCert?[@"fixture-certificate" dataUsingEncoding:NSUTF8StringEncoding]:nil; }
-+ (NSProgress *)signFilesWithZSignWithURLs:(NSArray<NSURL *> *)urls
-                        completionHandler:(void (^)(BOOL,NSError *))done {
-    Calls++;
-    if(!SignerSuccess) {
-        done(NO,[NSError errorWithDomain:@"FakeSigner" code:1 userInfo:@{NSLocalizedDescriptionKey:@"fixture refused signature"}]);
-        return nil;
-    }
-    NSMutableData *data=[[NSData dataWithContentsOfURL:urls.firstObject] mutableCopy];
-    [data appendData:[@"SIGNED" dataUsingEncoding:NSUTF8StringEncoding]];
-    BOOL written=[data writeToURL:urls.firstObject atomically:YES];
-    done(written,written?nil:[NSError errorWithDomain:@"FakeSigner" code:2 userInfo:nil]);
-    return nil;
-}
 @end
+
+// 3.8.11 exposes signFilesWithZSignWithURLs:completionHandler: (ZSign);
+// 3.8.18 exposes signFilesWithURLs:completionHandler: (SecuritySigner, ZSign
+// removed upstream). The fixture installs only the selector the simulated LC
+// release would have, so the updater's fallback probe is what gets exercised.
+static void InstallFixtureSigner(BOOL modern) {
+    SEL selector=NSSelectorFromString(modern
+        ? @"signFilesWithURLs:completionHandler:"
+        : @"signFilesWithZSignWithURLs:completionHandler:");
+    if([LCUtils respondsToSelector:selector]) return;
+    IMP imp=imp_implementationWithBlock(^NSProgress *(id self, NSArray<NSURL *> *urls,
+                                                        void (^done)(BOOL,NSError *)) {
+        Calls++;
+        if(!SignerSuccess) {
+            done(NO,[NSError errorWithDomain:@"FakeSigner" code:1
+                                    userInfo:@{NSLocalizedDescriptionKey:@"fixture refused signature"}]);
+            return nil;
+        }
+        NSMutableData *data=[[NSData dataWithContentsOfURL:urls.firstObject] mutableCopy];
+        [data appendData:[@"SIGNED" dataUsingEncoding:NSUTF8StringEncoding]];
+        BOOL written=[data writeToURL:urls.firstObject atomically:YES];
+        done(written,written?nil:[NSError errorWithDomain:@"FakeSigner" code:2 userInfo:nil]);
+        return nil;
+    });
+    // LCUtils exposes these as CLASS methods, so install on the metaclass.
+    class_addMethod(object_getClass(LCUtils.class),selector,imp,"@@:@?");
+}
 
 @interface LCSharedUtils : NSObject
 + (NSString *)certificatePassword;
@@ -124,6 +137,14 @@ int main(void) {
         NSData *original=MakePlugin();
         NSMutableData *candidate=[original mutableCopy];
         [candidate appendData:[@"NEW" dataUsingEncoding:NSUTF8StringEncoding]];
+        BOOL modernSigner=getenv("ORBIT_SIGNER_MODE") && !strcmp(getenv("ORBIT_SIGNER_MODE"),"modern");
+        InstallFixtureSigner(modernSigner);
+        Check([LCUtils respondsToSelector:NSSelectorFromString(modernSigner
+            ? @"signFilesWithURLs:completionHandler:"
+            : @"signFilesWithZSignWithURLs:completionHandler:")],@"fixture exposes exactly the simulated LC signer selector");
+        Check(![LCUtils respondsToSelector:NSSelectorFromString(modernSigner
+            ? @"signFilesWithZSignWithURLs:completionHandler:"
+            : @"signFilesWithURLs:completionHandler:")],@"fixture signer selector matches the simulated LC release");
         [original writeToFile:Destination atomically:YES];
         NSError *error=Install(candidate);
         Check(error==nil,@"sign succeeds");

@@ -12,7 +12,13 @@
     return [defaults isKindOfClass:NSUserDefaults.class]?defaults:NSUserDefaults.standardUserDefaults;
 }
 + (NSString *)appGroupPath { return [self callHostSelector:@"lcAppGroupPath"]; }
-+ (NSDictionary *)guestInfo { return [self callHostSelector:@"guestAppInfo"]; }
++ (NSDictionary *)guestInfo {
+    NSDictionary *info=[self callHostSelector:@"guestAppInfo"];
+    if([info isEqual:@{@"LCTweakFolder":@"UIAddOns"}] &&
+       ![self callHostSelector:@"lcGuestAppId"] && ![self callHostSelector:@"guestContainerInfo"] &&
+       [self isMainHostProcess]) return nil;
+    return info;
+}
 + (NSString *)guestIdentifier {
     return [self callHostSelector:@"lcGuestAppId"] ?: NSBundle.mainBundle.bundleIdentifier ?: @"unknown";
 }
@@ -25,10 +31,7 @@
     }
     return nil;
 }
-+ (BOOL)isHostUI {
-    // A Guest has guestAppInfo even when its bundle lives in the shared App
-    // Group, so its absence is the only reliable "we are the LC host" signal.
-    if([self guestInfo]) return NO;
++ (BOOL)isMainHostProcess {
     NSBundle *hostBundle=[self callHostSelector:@"lcMainBundle"];
     if(![hostBundle isKindOfClass:NSBundle.class] ||
        ![hostBundle.bundlePath isEqualToString:NSBundle.mainBundle.bundlePath]) return NO;
@@ -36,11 +39,13 @@
     SEL process=NSSelectorFromString(@"isLiveProcess");
     if(![NSUserDefaults respondsToSelector:process]) return NO;
     if(((BOOL(*)(id,SEL))objc_msgSend)(NSUserDefaults.class,process)) return NO;
-    // Legacy opt-in flag. Kept for diagnostics only: a host that already has
-    // the dylib injected (SideStore global tweaks, manual install) must still
-    // get the host-only settings, otherwise new users never see 开启多任务.
-    (void)[[self hostDefaults] boolForKey:@"LCLoadTweaksToSelf"];
+    SEL side=NSSelectorFromString(@"isSideStore");
+    if([NSUserDefaults respondsToSelector:side] &&
+       ((BOOL(*)(id,SEL))objc_msgSend)(NSUserDefaults.class,side)) return NO;
     return YES;
+}
++ (BOOL)isHostUI {
+    return ![self guestInfo] && [self isMainHostProcess];
 }
 + (BOOL)isSupportedGuest {
     if(![self activeScene] || ![self guestInfo]) return NO;

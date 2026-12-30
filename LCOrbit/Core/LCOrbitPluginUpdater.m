@@ -1,5 +1,6 @@
 #import "LCOrbitPluginUpdater.h"
 #import "LCOrbitHost.h"
+#import "LCOrbitTweakPaths.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <mach-o/loader.h>
 #import <mach/machine.h>
@@ -136,16 +137,32 @@ static BOOL UAutomaticSigningInProgress=NO;
     }
     return YES;
 }
+static NSString *UPrivateTweaksRoot(void) {
+    const char *root=getenv("LC_HOME_PATH");
+    if(!root || !root[0]) return nil;
+    return [[NSString stringWithUTF8String:root] stringByAppendingPathComponent:@"Documents/Tweaks"];
+}
+// Where the running LC actually loads the host plugin from: <root>/global on
+// 3.8.18, <root> on 3.8.11. See LCOrbitTweakPaths.h.
+static NSString *UPrivatePluginPath(void) {
+    NSString *root=UPrivateTweaksRoot();
+    if(!root.length) return nil;
+    NSString *global=LCOrbitTweakGlobalDirectory(root);
+    NSString *candidate=[global stringByAppendingPathComponent:@"LCFloatingMenu.dylib"];
+    if(URegular(candidate)) return candidate;
+    // 3.8.18 install that still has the dylib in the flat root: we can still
+    // update it, but the user has to move it to global/ for LC to load it.
+    NSString *flat=[root stringByAppendingPathComponent:@"LCFloatingMenu.dylib"];
+    return URegular(flat)?flat:nil;
+}
+
 + (BOOL)installDownloadedPlugin:(NSData *)binary expectedSHA256:(NSString *)digest error:(NSError **)error {
     if(![LCOrbitHost isHostUI]) return UFail(error,7,@"请在 LC 主界面的微珠设置中心更新插件。");
-    const char *root=getenv("LC_HOME_PATH");
-    if(!root || !root[0]) return UFail(error,8,@"无法找到 LC 私有插件目录，未进行替换。");
-    NSString *home=[NSString stringWithUTF8String:root];
-    NSString *directory=[home stringByAppendingPathComponent:@"Documents/Tweaks"];
-    NSString *destination=[directory stringByAppendingPathComponent:@"LCFloatingMenu.dylib"];
+    if(!UPrivateTweaksRoot()) return UFail(error,8,@"无法找到 LC 私有插件目录，未进行替换。");
+    NSString *destination=UPrivatePluginPath();
     // Only replace a plugin actually loaded from LC's own private Tweaks root.
     // Never tamper with a bundle, an assigned guest folder, or shared LC root.
-    if(!URegular(destination)) return UFail(error,9,@"未在 LC 私有插件目录找到微珠，请通过原生 Tweaks 页面安装一次。");
+    if(!destination) return UFail(error,9,@"未在 LC 私有插件目录找到微珠，请通过原生 Tweaks 页面安装一次。");
     return [self replacePluginData:binary expectedSHA256:digest
                       destination:destination error:error];
 }
@@ -167,7 +184,11 @@ static BOOL UAutomaticSigningInProgress=NO;
         // Never replace first and discover afterward that the signer is absent.
         Class utils=NSClassFromString(@"LCUtils");
         Class shared=NSClassFromString(@"LCSharedUtils");
+        // 3.8.11 用 ZSign（signFilesWithZSignWithURLs:…），3.8.18 换成 SecuritySigner
+        // （signFilesWithURLs:…，ZSign/OpenSSL 已从官方移除）。哪个在就调哪个。
         SEL sign=NSSelectorFromString(@"signFilesWithZSignWithURLs:completionHandler:");
+        SEL signNew=NSSelectorFromString(@"signFilesWithURLs:completionHandler:");
+        if(![utils respondsToSelector:sign] && [utils respondsToSelector:signNew]) sign=signNew;
         SEL certificate=NSSelectorFromString(@"certificateData");
         SEL password=NSSelectorFromString(@"certificatePassword");
         BOOL (*hostVerifier)(const char *)=(BOOL (*)(const char *))dlsym(RTLD_DEFAULT,"checkCodeSignature");
@@ -183,15 +204,12 @@ static BOOL UAutomaticSigningInProgress=NO;
             if(completion) completion(NO,UErr(12,@"LC 未配置有效的签名证书或密码。旧插件未被替换。"));
             return;
         }
-        const char *root=getenv("LC_HOME_PATH");
-        if(!root || !root[0]) {
+        if(!UPrivateTweaksRoot()) {
             if(completion) completion(NO,UErr(8,@"无法找到 LC 私有插件目录。"));
             return;
         }
-        NSString *destination=[[[NSString stringWithUTF8String:root]
-            stringByAppendingPathComponent:@"Documents/Tweaks"]
-            stringByAppendingPathComponent:@"LCFloatingMenu.dylib"];
-        if(!URegular(destination) || !UBinaryIsPlugin(binary) ||
+        NSString *destination=UPrivatePluginPath();
+        if(!destination || !URegular(destination) || !UBinaryIsPlugin(binary) ||
            !UHasMatchingDigest(binary,digest)) {
             if(completion) completion(NO,UErr(13,@"插件路径、二进制或 SHA-256 校验无效，旧插件未被修改。"));
             return;

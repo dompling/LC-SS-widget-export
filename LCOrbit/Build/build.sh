@@ -44,10 +44,15 @@ python3 "$ROOT/LCOrbit/Tests/check-guest-uikit-diagnostics.py"
 sh "$ROOT/LCOrbit/Tests/run-multitask-menu-tests.sh"
 sh "$ROOT/LCOrbit/Tests/run-host-settings-tests.sh"
 python3 "$ROOT/LCOrbit/Tests/check-host-gestures.py"
+sh "$ROOT/LCOrbit/Tests/run-settings-reorg-tests.sh"
+sh "$ROOT/LCOrbit/Tests/run-pet-tests.sh"
+sh "$ROOT/LCOrbit/Tests/run-backup-tests.sh"
+sh "$ROOT/LCOrbit/Tests/run-update-engine-tests.sh"
 mkdir -p "$(dirname "$OUT")"
 xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -fobjc-arc -O2 \
     -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore \
-    -framework CoreGraphics -framework Security -install_name '@rpath/LCFloatingMenu.dylib' \
+    -framework ImageIO -framework UniformTypeIdentifiers -lcompression -lz \
+    -framework CoreGraphics -framework Security -framework UserNotifications -framework AVFoundation -install_name '@rpath/LCFloatingMenu.dylib' \
     "$ROOT/LCOrbit/Core/LCOrbitCore.m" \
     "$ROOT/LCOrbit/Core/LCOrbitHost.m" \
     "$ROOT/LCOrbit/Core/LCOrbitGuestUIKitDiagnostics.m" \
@@ -70,8 +75,45 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitTweakCenterViews.m" \
     "$ROOT/LCOrbit/Core/LCOrbitSharedTweaksViewController.m" \
     "$ROOT/LCOrbit/Core/LCOrbitLogViewer.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitSettingsPolicy.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitSettingsViews.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitAppDetailVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitValuePickerSheet.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetSettingsVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetManifest.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetArchive.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetRuntime.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetSvg.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetSvgAnim.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetCatalog.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetBeadView.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetStoreVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitPetGalleryVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateSettingsVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitKeepAlive.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateEngine.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateInstall.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateSearch.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateBadge.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateBinding.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateInstallDownload.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateQueue.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateLaunchGuard.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateNotify.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupCenterVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupEngine.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupSource.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupCheckpoint.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitSideloadBackup.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupRestore.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupWebDAV.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitBackupZip.m" \
     "$ROOT/LCFloatingMenu/LCFloatingMenu.m" \
     -o "$OUT"
+# iOS dlopen 要求 dylib 带有效签名；没签会报 "code signature invalid"（以前
+# 只靠 LC 装的时候重签，单独 dlopen 就失败）。跟 LCUpdateChecker/build.sh 一致，
+# 这里用 adhoc 签名，免得每次手动补。
+codesign --force --sign - "$OUT"
 file "$OUT"
 xcrun lipo -info "$OUT"
 sh "$ROOT/LCOrbit/Tests/verify.sh" "$OUT"

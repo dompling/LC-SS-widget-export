@@ -1,0 +1,6 @@
+LCFloatingMenu v1.0.50 formal release request
+
+Version: 1.0.50
+
+Notes: LCFloatingMenu/RELEASE_NOTES_1.0.50.md
+Publish: fresh compile and verify arm64 LCFloatingMenu.dylib, create annotated 1.0.50 tag, GitHub Release, and refresh fm-latest.
