@@ -11,6 +11,7 @@ FOUNDATION_EXPORT NSString *const LCOrbitUpdatesDidChangeNotification;
 + (NSArray<NSDictionary *> *)installedApps;
 + (NSDictionary<NSString *, NSDictionary *> *)updates;
 + (void)revalidate;
++ (void)checkBundleID:(NSString *)bundleID completion:(void (^)(NSDictionary *summary))completion;
 + (void)checkForced:(BOOL)force
           gitHubToken:(NSString *)token
              progress:(void (^)(NSInteger done, NSInteger total, NSString *stage))progress
@@ -28,7 +29,7 @@ FOUNDATION_EXPORT NSString *const LCOrbitUpdatesDidChangeNotification;
 /// 合成后的源列表：LC 已装源 + 内置五源（开关打开时），去重并剔除停用项。
 + (NSArray<NSURL *> *)sourceURLs;
 /// 后台轻量检测：只查已安装源与已绑定 GitHub 仓库，不做全网搜索/本地 IPA/本体自检。
-/// 任一渠道失败整轮丢弃、不动旧缓存。
+/// 失败渠道沿用有效缓存；已有任务时可复用其完成回调，避免提前释放后台时间。
 + (BOOL)checkLightWithCompletion:(void (^)(NSDictionary *summary))completion;
 
 /// 自动检测入口：读「检测间隔」设置（小时，0 = 手动），未到点直接返回。

@@ -9,4 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
                           to:(NSDictionary<NSString *, NSDictionary *> *)current;
 @end
 
+@interface LCOrbitUpdateNotify (Presentation)
++ (void)prepareForegroundNotifications;
+@end
+
 NS_ASSUME_NONNULL_END

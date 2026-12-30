@@ -301,7 +301,7 @@ static UIImage *TaskIcon(NSDictionary *task) {
 @property(nonatomic,strong) NSMutableArray<LCOrbitTaskPlacement *> *placements;
 @property(nonatomic,strong) NSMutableArray<LCOrbitTaskCard *> *cards;
 @property(nonatomic,strong) UIScrollView *pages;
-@property(nonatomic,strong) CADisplayLink *displayLink;
+@property(nonatomic,strong) NSTimer *validationTimer;
 @property(nonatomic,strong) UIViewPropertyAnimator *entranceAnimator, *transitionAnimator, *reboundAnimator;
 @property(nonatomic) CGRect sceneBounds;
 @property(nonatomic) BOOL restoring, transitioning, scrollingDeck;
@@ -475,7 +475,11 @@ static UIWindow *OverviewWindow;
     NSNotificationCenter *notifications=NSNotificationCenter.defaultCenter;
     for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationDidEnterBackgroundNotification,LCOrbitMultitaskConfigurationChangedNotification]) [notifications addObserver:self selector:@selector(applicationChanged:) name:name object:nil];
     for(NSString *name in @[UISceneWillDeactivateNotification,UISceneDidEnterBackgroundNotification,UISceneDidDisconnectNotification]) [notifications addObserver:self selector:@selector(applicationChanged:) name:name object:self.hostScene];
-    self.displayLink=[CADisplayLink displayLinkWithTarget:self selector:@selector(validateTasks:)];self.displayLink.preferredFramesPerSecond=1;[self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    __weak typeof(self) weakSelf=self;
+    self.validationTimer=[NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        [weakSelf validateTasks:timer];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.validationTimer forMode:NSRunLoopCommonModes];
 }
 - (void)installBackdrop {
     UIView *host=self.placements.firstObject.parent;
@@ -626,7 +630,7 @@ static UIWindow *OverviewWindow;
         CGFloat radius=card.preview.layer.cornerRadius/MAX(.01,sx)*fabs(card.transform.a);
         placement.view.layer.cornerRadius=radius;
         CGRect shadowBounds=(CGRect){CGPointZero,source};
-        if(!CGRectEqualToRect(placement.shadow.bounds,shadowBounds)||fabs(placement.shadowRadius-radius)>.5) {
+        if(!CGRectEqualToRect(placement.shadow.bounds,shadowBounds)||fabs(placement.shadowRadius-radius)>1.0) {
             placement.shadow.bounds=shadowBounds;
             placement.shadowRadius=radius;
             placement.shadow.layer.shadowPath=[UIBezierPath bezierPathWithRoundedRect:shadowBounds cornerRadius:radius].CGPath;
@@ -670,6 +674,7 @@ static UIWindow *OverviewWindow;
     }
     CGFloat leftEdge=self.pages.contentOffset.x,rightEdge=leftEdge+self.pages.bounds.size.width;
     for(LCOrbitTaskCard *card in self.cards) {
+        if(scrolling&&!CGRectIntersectsRect(card.frame,nearby))continue;
         CGRect cardFrame=card.frame;
         CGFloat left=MAX(leftEdge+12,CGRectGetMinX(cardFrame));
         CGFloat right=MIN(rightEdge-12,CGRectGetMaxX(cardFrame));
@@ -1173,8 +1178,9 @@ static UIWindow *OverviewWindow;
         [self updateLiveGeometry];
     } completion:completion];
 }
-- (void)validateTasks:(CADisplayLink *)link {
-    if(self.restoring||link.timestamp-self.lastValidation<.8)return;self.lastValidation=link.timestamp;
+- (void)validateTasks:(NSTimer *)timer {
+    (void)timer;
+    if(self.restoring||self.scrollingDeck||self.pages.dragging||self.pages.decelerating)return;
     if(![LCOrbitMultitask usesAdaptiveSwitcher]||[LCOrbitMultitask usesNativeTaskWindows]||![LCOrbitMultitask isManagingWindows]||!CGRectEqualToRect(self.hostScene.coordinateSpace.bounds,self.sceneBounds)){[LCOrbitTaskSwitcher dismiss];return;}
     NSArray *running=self.apps?[LCOrbitMultitask runningTasksForApps:self.apps]:[LCOrbitMultitask runningTasks];
     for(NSDictionary *task in self.tasks) { BOOL exists=NO;for(NSDictionary *current in running)if([current[@"token"] isEqual:task[@"token"]]&&current[@"window"]==task[@"window"])exists=YES;if(!exists){[LCOrbitTaskSwitcher dismiss];return;} }
@@ -1184,7 +1190,7 @@ static UIWindow *OverviewWindow;
     }
 }
 - (void)stopAndRestore {
-    if(self.restoring)return;self.restoring=YES;[self.displayLink invalidate];self.displayLink=nil;[NSNotificationCenter.defaultCenter removeObserver:self];
+    if(self.restoring)return;self.restoring=YES;[self.validationTimer invalidate];self.validationTimer=nil;[NSNotificationCenter.defaultCenter removeObserver:self];
     [self.entranceAnimator stopAnimation:YES];self.entranceAnimator=nil;
     [self.transitionAnimator stopAnimation:YES];self.transitionAnimator=nil;
     [self.reboundAnimator stopAnimation:YES];self.reboundAnimator=nil;
@@ -1202,7 +1208,7 @@ static UIWindow *OverviewWindow;
     // Keep every task guarded until visibility and input have been restored.
     [self.placements removeAllObjects];
 }
-- (void)dealloc { [self.displayLink invalidate];[NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)dealloc { [self.validationTimer invalidate];[NSNotificationCenter.defaultCenter removeObserver:self]; }
 @end
 
 @implementation LCOrbitTaskSwitcher

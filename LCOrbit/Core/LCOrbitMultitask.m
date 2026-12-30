@@ -1,6 +1,7 @@
 #import "LCOrbitMultitask.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitStorage.h"
+#import "LCOrbitUpdateLaunchGuard.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
@@ -513,6 +514,8 @@ static void FinishLaunch(NSUUID *token,NSNumber *pid,NSError *error) {
        ![guest[@"launchable"] boolValue] || [guest[@"builtin"] boolValue])
         return Fail(error,@"应用暂不可多任务启动，请先从 LC 启动。");
     if(PendingLaunch) return Fail(error,@"另一个应用正在启动，请稍后再试。");
+    // 正在更新的 App 不允许打开（等待中/下载中会顺手取消该 App 的更新，安装中只拒绝）。
+    if(LCOrbitUpdateBlocksGuest(guest,error)) return NO;
     DismissTaskOverview();
     NSDictionary *native=NativeTask(guest);
     if(native) {

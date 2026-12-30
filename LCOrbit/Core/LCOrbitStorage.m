@@ -8,8 +8,20 @@
 
 static NSError *StorageError;
 static NSMutableDictionary<NSString *,NSDictionary *> *LastGood;
+static NSMutableDictionary<NSString *,id> *ReadCache;
 static const NSUInteger MaximumConfigSize=1048576;
 static NSString *const ReadSnapshotsKey=@"LCOrbitStorage.readSnapshots";
+@interface LCOrbitConfigCacheEntry : NSObject
+@property(nonatomic,copy) NSDictionary *values;
+@property(nonatomic) dev_t rootDev;
+@property(nonatomic) ino_t rootIno;
+@property(nonatomic) dev_t cfgDev;
+@property(nonatomic) ino_t cfgIno;
+@property(nonatomic) off_t cfgSize;
+@property(nonatomic) time_t cfgMtimeSec;
+@property(nonatomic) long cfgMtimeNsec;
+@end
+@implementation LCOrbitConfigCacheEntry @end
 @interface LCOrbitReadSnapshot : NSObject
 @property(nonatomic,copy) NSString *root;
 @property(nonatomic,copy) NSDictionary *values;
@@ -130,6 +142,51 @@ static int LockRoot(NSString *root,NSError **error) {
     return lock;
 }
 static void Unlock(int lock) { flock(lock,LOCK_UN);close(lock); }
+static BOOL ReadStatPair(NSString *root,struct stat *rootInfo,struct stat *cfgInfo) {
+    if(!root.length) return NO;
+    if(lstat(root.fileSystemRepresentation,rootInfo)!=0 || !S_ISDIR(rootInfo->st_mode)) return NO;
+    NSString *path=ConfigPath(root);
+    if(lstat(path.fileSystemRepresentation,cfgInfo)!=0 || !S_ISREG(cfgInfo->st_mode) ||
+       cfgInfo->st_size<0 || (unsigned long long)cfgInfo->st_size>MaximumConfigSize) return NO;
+    return YES;
+}
+static void UpdateReadCache(NSString *root,NSDictionary *values) {
+    if(!root.length) return;
+    if(!ReadCache) ReadCache=[NSMutableDictionary dictionary];
+    struct stat rootInfo,cfgInfo;
+    if(!values || !ReadStatPair(root,&rootInfo,&cfgInfo)) {
+        [ReadCache removeObjectForKey:root];
+        return;
+    }
+    LCOrbitConfigCacheEntry *entry=[LCOrbitConfigCacheEntry new];
+    entry.values=values;
+    entry.rootDev=rootInfo.st_dev;
+    entry.rootIno=rootInfo.st_ino;
+    entry.cfgDev=cfgInfo.st_dev;
+    entry.cfgIno=cfgInfo.st_ino;
+    entry.cfgSize=cfgInfo.st_size;
+    entry.cfgMtimeSec=cfgInfo.st_mtimespec.tv_sec;
+    entry.cfgMtimeNsec=cfgInfo.st_mtimespec.tv_nsec;
+    ReadCache[root]=entry;
+}
+static NSDictionary *CachedValuesIfCurrent(NSString *root) {
+    if(!root.length || !ReadCache) return nil;
+    LCOrbitConfigCacheEntry *entry=ReadCache[root];
+    if(!entry) return nil;
+    struct stat rootInfo,cfgInfo;
+    if(!ReadStatPair(root,&rootInfo,&cfgInfo)) {
+        [ReadCache removeObjectForKey:root];
+        return nil;
+    }
+    if(entry.rootDev==rootInfo.st_dev && entry.rootIno==rootInfo.st_ino &&
+       entry.cfgDev==cfgInfo.st_dev && entry.cfgIno==cfgInfo.st_ino &&
+       entry.cfgSize==cfgInfo.st_size &&
+       entry.cfgMtimeSec==cfgInfo.st_mtimespec.tv_sec &&
+       entry.cfgMtimeNsec==cfgInfo.st_mtimespec.tv_nsec) {
+        return entry.values;
+    }
+    return nil;
+}
 // Called with process and file locks. Invalid existing documents stay untouched.
 static NSDictionary *Load(NSString *root,BOOL *valid,NSError **error) {
     if(!LastGood) LastGood=[NSMutableDictionary dictionary];
@@ -141,11 +198,14 @@ static NSDictionary *Load(NSString *root,BOOL *valid,NSError **error) {
         values=ReadDocument(path,error);*valid=values!=nil;
     }
     if(*valid) {
-        LastGood[root]=[values copy];
+        NSDictionary *copy=[values copy];
+        LastGood[root]=copy;
         NSDictionary *backup=ReadDocument(BackupPath(root),nil);
-        if(![backup isEqual:values]) WriteDocument(BackupPath(root),values,nil);
-        return values;
+        if(![backup isEqual:copy]) WriteDocument(BackupPath(root),copy,nil);
+        UpdateReadCache(root,copy);
+        return copy;
     }
+    [ReadCache removeObjectForKey:root];
     NSDictionary *recovered=ReadDocument(BackupPath(root),nil) ?: LastGood[root] ?: LegacyValues();
     LastGood[root]=[recovered copy];
     return recovered;
@@ -154,6 +214,7 @@ static NSDictionary *ReadValuesFromDisk(void) {
     @synchronized(LCOrbitStorage.class) {
         NSError *error=nil;NSString *root=[LCOrbitStorage rootPath];int lock=LockRoot(root,&error);
         if(lock<0) {
+            if(root) [ReadCache removeObjectForKey:root];
             StorageError=error?:Error(@"无法访问 LC 宿主配置目录。");
             return (root?LastGood[root]:nil) ?: LegacyValues();
         }
@@ -165,7 +226,11 @@ static NSDictionary *ReadValues(void) {
     NSString *root=[LCOrbitStorage rootPath];
     for(LCOrbitReadSnapshot *snapshot in ReadSnapshots().reverseObjectEnumerator)
         if(SameRoot(snapshot.root,root)) return snapshot.values;
-    return ReadValuesFromDisk();
+    @synchronized(LCOrbitStorage.class) {
+        NSDictionary *cached=CachedValuesIfCurrent(root);
+        if(cached) return cached;
+        return ReadValuesFromDisk();
+    }
 }
 @implementation LCOrbitPreferences
 - (id)objectForKey:(NSString *)key {
@@ -178,25 +243,56 @@ static NSDictionary *ReadValues(void) {
         else [[LCOrbitHost hostDefaults] removeObjectForKey:key];
         return;
     }
+    [self setObjectsFromDictionary:@{key:value?:NSNull.null}];
+}
+- (void)setObjectsFromDictionary:(NSDictionary<NSString *,id> *)objects {
+    if(!objects.count) return;
+    NSMutableDictionary<NSString *,id> *pluginChanges=[NSMutableDictionary dictionary];
+    for(NSString *key in objects) {
+        id value=objects[key];
+        if(value==NSNull.null) value=nil;
+        if(!PluginKey(key)) {
+            if(value) [[LCOrbitHost hostDefaults] setObject:value forKey:key];
+            else [[LCOrbitHost hostDefaults] removeObjectForKey:key];
+        } else {
+            pluginChanges[key]=objects[key];
+        }
+    }
+    if(!pluginChanges.count) return;
     @synchronized(LCOrbitStorage.class) {
-        if(value && !PreferenceValue(key,value)) { StorageError=Error(@"配置值类型不正确，未保存。");return; }
+        for(NSString *key in pluginChanges) {
+            id value=pluginChanges[key];
+            if(value!=NSNull.null && !PreferenceValue(key,value)) {
+                StorageError=Error(@"配置值类型不正确，未保存。");
+                return;
+            }
+        }
         NSError *error=nil;NSString *root=[LCOrbitStorage rootPath];int lock=LockRoot(root,&error);
         if(lock<0) {
+            if(root) [ReadCache removeObjectForKey:root];
             // A warm JSON configuration must not split into a second, stale
             // preference backend when its directory temporarily disappears.
             if(!root || !LastGood[root]) {
-                if(value) [[LCOrbitHost hostDefaults] setObject:value forKey:key];
-                else [[LCOrbitHost hostDefaults] removeObjectForKey:key];
+                for(NSString *key in pluginChanges) {
+                    id value=pluginChanges[key];
+                    if(value!=NSNull.null) [[LCOrbitHost hostDefaults] setObject:value forKey:key];
+                    else [[LCOrbitHost hostDefaults] removeObjectForKey:key];
+                }
             }
             StorageError=error?:Error(@"无法访问 LC 宿主配置目录，JSON 配置未保存。");return;
         }
         BOOL valid=NO;NSDictionary *current=Load(root,&valid,&error);
         if(valid) {
             NSMutableDictionary *next=[current mutableCopy];
-            if(value) next[key]=value;else [next removeObjectForKey:key];
+            for(NSString *key in pluginChanges) {
+                id value=pluginChanges[key];
+                if(value!=NSNull.null) next[key]=value;else [next removeObjectForKey:key];
+            }
             if(WriteDocument(ConfigPath(root),next,&error)) {
-                LastGood[root]=[next copy];WriteDocument(BackupPath(root),next,nil);
-                RefreshReadSnapshots(root,next);
+                NSDictionary *copy=[next copy];
+                LastGood[root]=copy;WriteDocument(BackupPath(root),copy,nil);
+                UpdateReadCache(root,copy);
+                RefreshReadSnapshots(root,copy);
             }
         }
         Unlock(lock);StorageError=error;

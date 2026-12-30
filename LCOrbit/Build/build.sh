@@ -97,6 +97,7 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitUpdateBinding.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateInstallDownload.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateQueue.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitUpdateLaunchGuard.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateNotify.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupCenterVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitBackupEngine.m" \

@@ -133,6 +133,7 @@ static void FMSyncSharedTweaks(void (^completion)(void)) {
     id _panOrb;
 }
 @property(nonatomic,strong) UIWindow *window,*settingsWindow,*previousKeyWindow;
+@property(nonatomic,weak) UIWindow *petOverviewWindow;
 @property(nonatomic,strong) UIView *orbPreviewHost;
 @property(nonatomic,strong) UIView *dimensionsPreview;
 @property(nonatomic,strong) LCOrbitContext *orbitContext;

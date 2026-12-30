@@ -18,6 +18,9 @@ static NSString *const kBuiltinSourcesEnabledKey = @"LCFloatingMenu.builtinSourc
 static NSString *const kDisabledSourcesKey = @"LCFloatingMenu.disabledSources";
 
 static BOOL gChecking;
+static BOOL gStartedFullCheck;
+static void (^gBackgroundCompletion)(NSDictionary *);
+static NSTimeInterval const OrbitCheckRetry = 15 * 60;
 
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : @{}; }
 static NSArray *Arr(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
@@ -120,6 +123,7 @@ static void SaveUpdates(NSDictionary *updates) {
     NSDictionary *channels = Dict(UpdateRead(@"channelPrefs"));
     NSDictionary *bindings = LCOrbitUpdateBinding.bindings;
     NSArray *sources = [self.sourceURLs valueForKey:@"absoluteString"];
+    NSDictionary *versionMap = Dict(UpdateRead(kKeyVersionMap));
     NSInteger scope = self.checkScope;
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     for (NSString *bundle in updates) {
@@ -129,6 +133,10 @@ static void SaveUpdates(NSDictionary *updates) {
         if (!local || !latest.length || ![bundle isEqual:entry[@"bundleId"]] ||
             OrbitVMCompareVersions(latest, local) != NSOrderedDescending ||
             [LCOrbitUpdateBinding isIgnored:bundle version:latest]) continue;
+        // 源版本与已安装 IPA 的 plist 版本不一致（如 iCTRL）时，装完仍会看到
+        // latest > local，角标永不清。按版本映射把同一源版本+已装 plist/build
+        // 判成已处理；源再升版或 plist/build 变了照常提示。
+        if (OrbitVMIsSuppressed(versionMap[bundle], latest, local, apps[bundle][@"build"])) continue;
         NSInteger kind = [entry[@"kind"] integerValue];
         if (kind == 1 && (scope == 0 || !OrbitChannelAllowsGitHub(channels, bundle) ||
             ![entry[@"repo"] isEqual:bindings[bundle]])) continue;
@@ -202,30 +210,31 @@ static void SaveUpdates(NSDictionary *updates) {
     return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 6;
 }
 
-+ (NSTimeInterval)lastAutoCheckBase {
-    NSTimeInterval last = [UpdateRead(kKeyLastCheck) doubleValue];
-    NSTimeInterval autoAt = [UpdateRead(@"lastAutoCheck") doubleValue];
-    NSTimeInterval attempt = [UpdateRead(@"lastAttempt") doubleValue];
-    return MAX(MAX(last, autoAt), attempt);
-}
-
 + (void)checkIfDueWithTrigger:(NSString *)trigger
                      progress:(void (^)(NSInteger, NSInteger, NSString *))progress
                    completion:(void (^)(NSDictionary *))completion {
-    [self startCheck:NO light:NO progress:progress completion:completion];
+    [self startCheck:NO light:NO bundleID:nil trigger:trigger progress:progress completion:completion];
 }
 
 + (BOOL)checkLightWithCompletion:(void (^)(NSDictionary *))completion {
-    return [self startCheck:NO light:YES progress:nil completion:completion];
+    return [self startCheck:NO light:YES bundleID:nil trigger:@"background" progress:nil completion:completion];
 }
 
 + (void)checkForced:(BOOL)force gitHubToken:(NSString *)token
            progress:(void (^)(NSInteger, NSInteger, NSString *))progress
          completion:(void (^)(NSDictionary *))completion {
-    [self startCheck:force light:NO progress:progress completion:completion];
+    [self startCheck:force light:NO bundleID:nil trigger:@"manual" progress:progress completion:completion];
 }
 
-+ (BOOL)startCheck:(BOOL)force light:(BOOL)light
++ (void)checkBundleID:(NSString *)bundleID completion:(void (^)(NSDictionary *))completion {
+    if (!bundleID.length) {
+        if (completion) completion(@{@"skipped":@"ineligible"});
+        return;
+    }
+    [self startCheck:YES light:NO bundleID:bundleID trigger:@"single" progress:nil completion:completion];
+}
+
++ (BOOL)startCheck:(BOOL)force light:(BOOL)light bundleID:(NSString *)bundleID trigger:(NSString *)trigger
           progress:(void (^)(NSInteger, NSInteger, NSString *))progress
         completion:(void (^)(NSDictionary *))completion {
     NSString *skip = nil;
@@ -233,45 +242,73 @@ static void SaveUpdates(NSDictionary *updates) {
         NSInteger hours = self.autoCheckIntervalHours;
         id enabled = [LCOrbitStorage.preferences objectForKey:@"LCFloatingMenu.autoCheckUpdate"];
         NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-        NSTimeInterval last = self.lastAutoCheckBase;
+        BOOL launch = !force && !light && !gStartedFullCheck;
+        NSTimeInterval last = [UpdateRead(kKeyLastCheck) doubleValue];
+        NSTimeInterval failed = [UpdateRead(@"lastFullFailure") doubleValue];
+        NSTimeInterval delay = hours * 3600.0;
+        if (failed > last) { last = failed; delay = MIN(delay, OrbitCheckRetry); }
         if (!LCOrbitModulesEnabled()) skip = @"disabled";
-        else if (gChecking) skip = @"busy";
         else if (!force && (hours <= 0 || (enabled && ![enabled boolValue]))) skip = @"manual";
-        else if (!force && last > 0 && now >= last && now - last < hours * 3600.0) skip = @"interval";
+        else if (gChecking) {
+            if (light && completion && !gBackgroundCompletion) {
+                gBackgroundCompletion = [completion copy];
+                [LCOrbitLog appendEvent:@"update-trigger" details:@"background-joined-running-check" kind:@"runtime"];
+                return YES;
+            }
+            skip = @"busy";
+        }
+        else if (!force && !launch && last > 0 && now >= last && now - last < delay) skip = @"interval";
+        else if (light) {
+            NSTimeInterval recent = [UpdateRead(@"lastLightSuccess") doubleValue];
+            NSTimeInterval retry = [UpdateRead(@"lastLightAttempt") doubleValue];
+            if ((recent > 0 && now >= recent && now - recent < hours * 3600.0) ||
+                (retry > 0 && now >= retry && now - retry < OrbitCheckRetry)) skip = @"interval";
+        }
         if (!skip) {
             gChecking = YES;
-            if (!force && !light) UpdateWrite(@"lastAutoCheck", @(now));
-            if (!light) UpdateWrite(@"lastAttempt", @(now));
-            else {
-                NSTimeInterval recent = [UpdateRead(@"lastLightAttempt") doubleValue];
-                if (recent > 0 && now >= recent && now - recent < hours * 3600.0) {
-                    skip = @"interval";
-                    gChecking = NO;
-                } else UpdateWrite(@"lastLightAttempt", @(now));
-            }
+            if (light) UpdateWrite(@"lastLightAttempt", @(now));
+            else if (!bundleID) gStartedFullCheck = YES;
         }
+        if (launch) trigger = @"cold-start";
     }
+    if (![skip isEqual:@"interval"] || light)
+        [LCOrbitLog appendEvent:@"update-trigger" details:@{@"trigger":trigger ?: @"auto", @"state":skip ?: @"started"} kind:@"runtime"];
     if (skip) {
         if (completion && !light) completion(@{@"skipped":skip});
         return NO;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [self performCheck:force light:light progress:progress completion:^(NSDictionary *summary) {
-            @synchronized (self) { gChecking = NO; }
+        [self performCheck:force light:light bundleID:bundleID progress:progress completion:^(NSDictionary *summary) {
+            void (^joined)(NSDictionary *);
+            @synchronized (self) {
+                gChecking = NO;
+                joined = gBackgroundCompletion;
+                gBackgroundCompletion = nil;
+            }
+            if (joined) joined(summary);
             if (completion) completion(summary);
         }];
     });
     return YES;
 }
 
-+ (void)performCheck:(BOOL)force light:(BOOL)light
++ (void)performCheck:(BOOL)force light:(BOOL)light bundleID:(NSString *)bundleID
             progress:(void (^)(NSInteger, NSInteger, NSString *))progress
           completion:(void (^)(NSDictionary *))completion {
     NSDictionary *byBid = self.eligibleApps;
+    if (bundleID) {
+        if (!byBid[bundleID]) {
+            completion(@{@"skipped":@"ineligible"});
+            return;
+        }
+        byBid = @{bundleID:byBid[bundleID]};
+    }
+    __block BOOL matched = NO;
     NSArray *apps = byBid.allValues;
     NSInteger scope = self.checkScope;
     NSDictionary *channelPrefs = Dict(UpdateRead(@"channelPrefs"));
-    NSArray<NSURL *> *sources = scope == 1 ? @[] : [self sourceURLs];
+    NSArray<NSURL *> *sources = scope == 1 || (bundleID && !OrbitChannelAllowsSource(channelPrefs, bundleID))
+        ? @[] : [self sourceURLs];
     NSMutableSet *failedSources = [NSMutableSet set];
     NSMutableSet *failedGitHub = [NSMutableSet set];
     NSInteger total = (NSInteger)(sources.count + apps.count);
@@ -303,6 +340,7 @@ static void SaveUpdates(NSDictionary *updates) {
                         NSString *newVersion = Str(latest[@"version"]) ?: Str(entry[@"version"]);
                         NSString *localVersion = Str(local[@"version"]) ?: @"";
                         if (!newVersion.length) continue;
+                        if (bundleID) @synchronized (found) { matched = YES; }
                         if (OrbitVMCompareVersions(newVersion, localVersion) != NSOrderedDescending) continue;
                         if ([LCOrbitUpdateBinding isIgnored:bid version:newVersion]) continue;
                         NSString *download = Str(latest[@"downloadURL"]) ?: Str(entry[@"downloadURL"]) ?: @"";
@@ -349,8 +387,10 @@ static void SaveUpdates(NSDictionary *updates) {
                     BOOL stopped = NO;
                     NSArray *verified = [LCOrbitUpdateBinding searchCandidatesForApp:app token:@"" progress:nil stopped:&stopped];
                     NSString *confirmed = [LCOrbitUpdateBinding resolveItems:verified app:app complete:verified != nil && !stopped];
+                    if (!verified || stopped) @synchronized (found) { [failedGitHub addObject:bid]; }
                     if (confirmed.length) {
                         NSString *tag = Str(verified.firstObject[@"latestTag"]);
+                        if (bundleID && tag.length) @synchronized (found) { matched = YES; }
                         NSDictionary *top = verified.firstObject;
                         NSString *localVersion = Str(app[@"version"]) ?: @"";
                         if (tag.length && OrbitVMCompareVersions(tag, localVersion) == NSOrderedDescending &&
@@ -390,6 +430,7 @@ static void SaveUpdates(NSDictionary *updates) {
                     NSString *kind = nil, *download = nil;
                     NSDictionary *release = OrbitSelectRelease(json, NO, &kind, &download);
                     NSString *tag = Str(release[@"tag_name"]);
+                    if (bundleID && tag.length) @synchronized (found) { matched = YES; }
                     NSString *localVersion = Str(app[@"version"]) ?: @"";
                     if (tag.length && OrbitVMCompareVersions(tag, localVersion) == NSOrderedDescending &&
                         ![LCOrbitUpdateBinding isIgnored:bid version:tag]) {
@@ -415,7 +456,7 @@ static void SaveUpdates(NSDictionary *updates) {
 
     dispatch_group_notify(group, queue, ^{
         BOOL sourceFailed = failedSources.count || failedGitHub.count;
-        if (!LCOrbitModulesEnabled() || (light && sourceFailed)) {
+        if (!LCOrbitModulesEnabled()) {
             completion(@{@"discarded":@"disabled-or-failed"});
             return;
         }
@@ -424,6 +465,7 @@ static void SaveUpdates(NSDictionary *updates) {
         @synchronized (self) {
             previousForNotify = self.updates;
             for (NSString *bid in previousForNotify) {
+                if (bundleID && ![bid isEqual:bundleID]) continue;
                 NSDictionary *old = Dict(previousForNotify[bid]);
                 NSInteger kind = [old[@"kind"] integerValue];
                 if ((kind == 0 && [failedSources containsObject:old[@"sourceURL"]]) ||
@@ -431,8 +473,17 @@ static void SaveUpdates(NSDictionary *updates) {
                     (kind == 2 && light)) OrbitMergeUpdate(found, old);
             }
             next = [self validated:found];
-            SaveUpdates(next);
-            if (!light) UpdateWrite(kKeyLastCheck, @(NSDate.date.timeIntervalSince1970));
+            if (bundleID) {
+                NSMutableDictionary *merged = previousForNotify.mutableCopy;
+                merged[bundleID] = next[bundleID];
+                SaveUpdates(merged.copy);
+                previousForNotify = previousForNotify[bundleID] ? @{bundleID:previousForNotify[bundleID]} : @{};
+            } else {
+                SaveUpdates(next);
+                NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+                if (!light) UpdateWrite(sourceFailed ? @"lastFullFailure" : kKeyLastCheck, @(now));
+                else if (!sourceFailed) UpdateWrite(@"lastLightSuccess", @(now));
+            }
         }
         PostChange();
         [LCOrbitUpdateNotify notifyNewUpdatesFrom:previousForNotify to:next];
@@ -443,10 +494,18 @@ static void SaveUpdates(NSDictionary *updates) {
                                    @"scope": @(scope),
                                    @"found": @(next.count),
                                    @"sourceFailed": @(sourceFailed),
+                                   @"failedSources": @(failedSources.count),
+                                   @"failedGitHub": @(failedGitHub.count),
+                                   @"background": @(light),
                                    @"force": @(force)}
                             kind:@"runtime"];
         if (progress) progress(total, total, @"完成");
-        completion(@{@"total": @(apps.count), @"updated": @(next.count), @"partial":@(sourceFailed)});
+        if (bundleID) {
+            completion(@{@"matched":@(matched), @"partial":@(sourceFailed),
+                         @"version":next[bundleID][@"latestVersion"] ?: @""});
+        } else {
+            completion(@{@"total": @(apps.count), @"updated": @(next.count), @"partial":@(sourceFailed)});
+        }
     });
 }
 

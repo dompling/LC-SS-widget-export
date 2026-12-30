@@ -45,6 +45,44 @@ static void LCBackupClearStack(UIStackView *stack) {
     }
 }
 
+static BOOL LCBackupOperationRunning;
+
+static LCOrbitBackupStatus LCBackupShowProgress(UIStackView *stack, LCOrbitSettingsTheme *theme, NSString *title) {
+    LCBackupClearStack(stack);
+    UILabel *stage = [UILabel new];
+    stage.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    stage.textColor = theme.text;
+    stage.text = title;
+    stage.numberOfLines = 0;
+    UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    bar.progressTintColor = UIColor.systemBlueColor;
+    UILabel *detail = [UILabel new];
+    detail.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightRegular];
+    detail.textColor = theme.secondary;
+    detail.numberOfLines = 0;
+    detail.text = @"正在准备…";
+    [stack addArrangedSubview:stage];
+    [stack addArrangedSubview:bar];
+    [stack addArrangedSubview:detail];
+    if ([stack.superview isKindOfClass:UIScrollView.class]) [(UIScrollView *)stack.superview setContentOffset:CGPointZero];
+    __block NSTimeInterval last = 0;
+    __block NSString *previous = nil;
+    return ^(NSString *phase, NSUInteger files, unsigned long long bytes, double fraction) {
+        NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+        if (fraction < 1 && [previous isEqual:phase] && now-last < .12) return;
+        previous = phase;
+        last = now;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            stage.text = phase;
+            bar.hidden = fraction < 0;
+            bar.progress = MAX(0, MIN(1, fraction));
+            NSString *percent = fraction < 0 ? @"" : [NSString stringWithFormat:@"%d%%  ·  ", (int)(bar.progress*100)];
+            detail.text = [NSString stringWithFormat:@"%@%lu 个文件  ·  %@", percent, (unsigned long)files,
+                [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile]];
+        });
+    };
+}
+
 static void LCBackupAddGroup(UIStackView *stack, NSString *title, NSArray<UIView *> *rows,
                              LCOrbitSettingsTheme *theme) {
     if (!stack || !rows.count) return;
@@ -53,6 +91,100 @@ static void LCBackupAddGroup(UIStackView *stack, NSString *title, NSArray<UIView
     UIView *group = [LCOrbitSettingsViews groupWithTitle:title card:card theme:theme];
     [stack addArrangedSubview:group ?: card];
 }
+
+#pragma mark - 独立进度弹窗
+
+/// 立即备份时的进度弹窗：独立浮层，不再清空当前备份页面。
+/// 显示进度条、百分比、文件数量、数据大小和当前阶段。
+/// 完成后由调用方关闭弹窗并提示结果。
+@interface LCOrbitBackupProgressVC : UIViewController
+@property(nonatomic,strong) LCOrbitSettingsTheme *theme;
+@property(nonatomic,copy) NSString *stageTitle;
+@property(nonatomic,strong) UILabel *stageLabel;
+@property(nonatomic,strong) UILabel *detailLabel;
+@property(nonatomic,strong) UIProgressView *bar;
+@property(nonatomic,strong) UIVisualEffectView *panel;
+- (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme title:(NSString *)title;
+- (void)updatePhase:(NSString *)phase files:(NSUInteger)files
+              bytes:(unsigned long long)bytes fraction:(double)fraction;
+@end
+
+@implementation LCOrbitBackupProgressVC
+
+- (instancetype)initWithTheme:(LCOrbitSettingsTheme *)theme title:(NSString *)title {
+    if ((self = [super initWithNibName:nil bundle:nil])) {
+        _theme = theme;
+        _stageTitle = [title copy] ?: @"";
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+
+    UIView *panel = [UIView new];
+    panel.translatesAutoresizingMaskIntoConstraints = NO;
+    panel.backgroundColor = self.theme.surface;
+    panel.layer.cornerRadius = 16;
+    panel.layer.cornerCurve = kCACornerCurveContinuous;
+    panel.clipsToBounds = YES;
+    self.panel = panel;
+    [self.view addSubview:panel];
+
+    UILabel *stage = [UILabel new];
+    stage.translatesAutoresizingMaskIntoConstraints = NO;
+    stage.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    stage.textColor = self.theme.text;
+    stage.text = self.stageTitle;
+    stage.numberOfLines = 0;
+    self.stageLabel = stage;
+    [panel addSubview:stage];
+
+    UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    bar.progressTintColor = UIColor.systemBlueColor;
+    self.bar = bar;
+    [panel addSubview:bar];
+
+    UILabel *detail = [UILabel new];
+    detail.translatesAutoresizingMaskIntoConstraints = NO;
+    detail.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightRegular];
+    detail.textColor = self.theme.secondary;
+    detail.numberOfLines = 0;
+    detail.text = @"正在准备…";
+    self.detailLabel = detail;
+    [panel addSubview:detail];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [panel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:24],
+        [panel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-24],
+        [panel.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [stage.topAnchor constraintEqualToAnchor:panel.topAnchor constant:20],
+        [stage.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:20],
+        [stage.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-20],
+        [bar.topAnchor constraintEqualToAnchor:stage.bottomAnchor constant:14],
+        [bar.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:20],
+        [bar.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-20],
+        [detail.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:12],
+        [detail.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:20],
+        [detail.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-20],
+        [detail.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-20]
+    ]];
+}
+
+- (void)updatePhase:(NSString *)phase files:(NSUInteger)files
+              bytes:(unsigned long long)bytes fraction:(double)fraction {
+    self.stageLabel.text = phase;
+    self.bar.hidden = fraction < 0;
+    self.bar.progress = MAX(0, MIN(1, fraction));
+    NSString *percent = fraction < 0 ? @"" : [NSString stringWithFormat:@"%d%%  ·  ", (int)(self.bar.progress * 100)];
+    self.detailLabel.text = [NSString stringWithFormat:@"%@%lu 个文件  ·  %@", percent,
+        (unsigned long)files,
+        [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile]];
+}
+
+@end
 
 static UIControl *LCBackupRow(NSString *title, NSString *value, BOOL chevron, BOOL destructive,
                               LCOrbitSettingsTheme *theme, id target, SEL action) {
@@ -282,16 +414,28 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
 #pragma mark - 备份执行 + checkpoint
 
 - (void)startBackupToArchive:(NSURL *)archive folder:(NSURL *)folder {
-    if (self.backupRunning) {
+    if (LCBackupOperationRunning) {
         [LCOrbitBackupSource closeFolder:folder];
-        LCBackupAlert(self, @"立即备份", @"备份正在进行中");
+        LCBackupAlert(self, @"立即备份", @"已有备份或恢复任务正在进行中");
         return;
     }
+    LCBackupOperationRunning = YES;
     [self beginBackgroundAssertion];
     self.backupRunning = YES;
     self.backupArchivePath = archive.path;
     [LCOrbitBackupCheckpoint saveWithArchivePath:archive.path files:0 bytes:0 cursor:nil totalFiles:0];
-    [self rebuild];
+
+    // 独立进度弹窗，不再清空当前备份页面。
+    LCOrbitBackupProgressVC *progress = [[LCOrbitBackupProgressVC alloc] initWithTheme:self.theme
+                                                                                 title:@"正在备份"];
+    progress.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    progress.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [self presentViewController:progress animated:YES completion:nil];
+    LCOrbitBackupStatus status = ^(NSString *phase, NSUInteger files, unsigned long long bytes, double fraction) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [progress updatePhase:phase files:files bytes:bytes fraction:fraction];
+        });
+    };
 
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -309,20 +453,24 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
             progressState[@"files"] = @(files);
             [LCOrbitBackupCheckpoint saveWithArchivePath:archive.path files:files bytes:bytes
                                                   cursor:nil totalFiles:0];
-        } error:&error];
+        } status:status error:&error];
         if (result) [LCOrbitBackupCheckpoint clear];
         [LCOrbitBackupSource closeFolder:folder];
         dispatch_async(dispatch_get_main_queue(), ^{
             [weakSelf endBackgroundAssertion];
+            LCBackupOperationRunning = NO;
             weakSelf.backupRunning = NO;
-            if (!result) {
-                LCBackupAlert(weakSelf, @"立即备份", error.localizedDescription ?: @"备份失败");
-            } else {
-                LCBackupAlert(weakSelf, @"备份完成", [NSString stringWithFormat:@"%lu 个文件 · %.1f MB",
-                    (unsigned long)[result[@"files"] unsignedIntegerValue],
-                    [result[@"bytes"] unsignedLongLongValue] / 1048576.0]);
-            }
-            [weakSelf rebuild];
+            // 先关掉进度弹窗，再提示结果并刷新备份列表。
+            [progress dismissViewControllerAnimated:YES completion:^{
+                if (!result) {
+                    LCBackupAlert(weakSelf, @"立即备份", error.localizedDescription ?: @"备份失败");
+                } else {
+                    LCBackupAlert(weakSelf, @"备份完成", [NSString stringWithFormat:@"%lu 个文件 · %.1f MB",
+                        (unsigned long)[result[@"files"] unsignedIntegerValue],
+                        [result[@"bytes"] unsignedLongLongValue] / 1048576.0]);
+                }
+                [weakSelf rebuild];
+            }];
         });
     });
 }
@@ -430,7 +578,7 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
 }
 
 - (void)rebuild {
-    if (!self.stack) return;
+    if (!self.stack || self.backupRunning) return;
     LCBackupClearStack(self.stack);
 
     NSString *directory = LCBackupDirectoryDisplayPath();
@@ -490,9 +638,41 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
         if ([row isKindOfClass:LCOrbitSettingsRowControl.class]) {
             ((LCOrbitSettingsRowControl *)row).backupPayload = snapshot;
         }
+        // 长按删除：只挂在备份列表的行上，不改 LCOrbitSettingsRowControl 本身的行为。
+        UILongPressGestureRecognizer *longPress =
+            [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressSnapshot:)];
+        longPress.minimumPressDuration = 0.5;
+        [row addGestureRecognizer:longPress];
         [rows addObject:row];
     }
     LCBackupAddGroup(self.stack, @"备份 · 按时间", rows, self.theme);
+}
+
+#pragma mark - 长按删除
+
+- (void)longPressSnapshot:(UILongPressGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateBegan) return;
+    UIView *row = recognizer.view;
+    NSURL *snapshot = [row isKindOfClass:LCOrbitSettingsRowControl.class]
+        ? ((LCOrbitSettingsRowControl *)row).backupPayload : nil;
+    if (![snapshot isKindOfClass:NSURL.class]) return;
+    if (self.presentedViewController) return;
+    NSString *title = LCBackupSnapshotTitle(snapshot);
+    NSString *size = LCBackupSnapshotSize(snapshot) ?: @"未知大小";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"删除备份"
+                                                                   message:[NSString stringWithFormat:@"%@ · %@\n删除后无法恢复，不影响其他备份和 WebDAV 远端文件。", title, size]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        if (![LCOrbitBackupSource deleteSnapshot:snapshot error:&error]) {
+            LCBackupAlert(weakSelf, @"删除备份", error.localizedDescription ?: @"删除失败");
+            return;
+        }
+        [weakSelf rebuild];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end
@@ -617,12 +797,15 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
 #pragma mark - 校验备份页
 
 @interface LCOrbitBackupVerifyVC ()
+@property(nonatomic,copy) NSString *archiveTitle;
+@property(nonatomic,copy) NSString *archiveSize;
 @property(nonatomic,strong) LCOrbitSettingsTheme *theme;
 @property(nonatomic,strong) UIStackView *stack;
 @property(nonatomic,strong,nullable) NSURL *archive;
 @property(nonatomic,strong,nullable) NSDictionary *result;
 @property(nonatomic,copy,nullable) NSString *failure;
 @property(nonatomic,assign) NSUInteger skipped;
+@property(nonatomic,assign) BOOL verifying;
 @end
 
 @implementation LCOrbitBackupVerifyVC
@@ -640,7 +823,6 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
     UIStackView *stack = nil;
     [LCOrbitSettingsViews attachScrollStack:&stack toView:self.view];
     self.stack = stack;
-    [self rebuild];
     [self runVerify];
 }
 
@@ -652,22 +834,27 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
     }
 }
 
-- (NSURL *)latestArchive {
-    NSURL *folder = LCBackupOpenFolder();
-    return LCBackupZipSnapshots(folder).firstObject;
-}
-
 - (void)runVerify {
-    NSURL *archive = [self latestArchive];
-    self.archive = archive;
-    if (!archive) { [self rebuild]; return; }
+    if (self.verifying) return;
+    self.verifying = YES;
+    LCOrbitBackupStatus status = LCBackupShowProgress(self.stack, self.theme, @"正在查找最新备份…");
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSURL *folder = LCBackupOpenFolder();
+        NSURL *archive = LCBackupZipSnapshots(folder).firstObject;
+        NSString *title = archive ? LCBackupSnapshotTitle(archive) : nil;
+        NSString *size = archive ? LCBackupSnapshotSize(archive) : nil;
         NSError *error = nil;
-        NSDictionary *result = [LCOrbitBackupEngine verifyArchiveAtURL:archive error:&error];
+        NSDictionary *result = archive ? [LCOrbitBackupEngine verifyArchiveAtURL:archive status:status error:&error] : nil;
+        NSString *empty = folder ? @"此目录没有可校验的备份包" : @"请先选择可访问的备份目录";
+        [LCOrbitBackupSource closeFolder:folder];
         dispatch_async(dispatch_get_main_queue(), ^{
+            weakSelf.verifying = NO;
+            weakSelf.archive = archive;
+            weakSelf.archiveTitle = title;
+            weakSelf.archiveSize = size;
             weakSelf.result = result;
-            weakSelf.failure = result ? nil : (error.localizedDescription ?: @"校验失败");
+            weakSelf.failure = archive ? (result ? nil : (error.localizedDescription ?: @"校验失败")) : empty;
             weakSelf.skipped = [result[@"skipped"] unsignedIntegerValue];
             [weakSelf rebuild];
         });
@@ -675,18 +862,18 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
 }
 
 - (void)rebuild {
-    if (!self.stack) return;
+    if (!self.stack || self.verifying) return;
     LCBackupClearStack(self.stack);
 
     if (!self.archive) {
         LCBackupAddGroup(self.stack, nil, @[
-            LCBackupRow(@"先选择备份目录并确保有备份包", nil, NO, NO, self.theme, nil, NULL)
+            LCBackupRow(self.failure, nil, NO, NO, self.theme, nil, NULL)
         ], self.theme);
         return;
     }
 
     LCBackupAddGroup(self.stack, nil, @[
-        LCBackupRow(@"校验最新包", LCBackupSnapshotTitle(self.archive), NO, NO, self.theme, nil, NULL)
+        LCBackupRow(@"校验最新包", self.archiveTitle, NO, NO, self.theme, nil, NULL)
     ], self.theme);
 
     NSString *files = self.result ? [NSString stringWithFormat:@"%lu 个",
@@ -695,7 +882,7 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
     NSString *restorable = self.result ? @"完整" : @"—";
     LCBackupAddGroup(self.stack, @"校验结果", @[
         LCBackupRow(@"文件数", files, NO, NO, self.theme, nil, NULL),
-        LCBackupRow(@"体积", LCBackupSnapshotSize(self.archive), NO, NO, self.theme, nil, NULL),
+        LCBackupRow(@"体积", self.archiveSize, NO, NO, self.theme, nil, NULL),
         LCBackupRow(@"校验和", checksum, NO, NO, self.theme, nil, NULL),
         LCBackupRow(@"可恢复", restorable, NO, NO, self.theme, nil, NULL)
     ], self.theme);
@@ -716,6 +903,10 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
 @property(nonatomic,strong,nullable) NSDictionary *catalog;
 @property(nonatomic,copy) NSArray<NSString *> *groupKeys;
 @property(nonatomic,strong) NSMutableSet<NSString *> *selected;
+@property(nonatomic,assign) BOOL mirror;
+@property(nonatomic,assign) BOOL busy;
+@property(nonatomic,copy) NSString *catalogError;
+@property(nonatomic,copy) NSSet<NSString *> *mirrorGroups;
 @end
 
 @implementation LCOrbitRestorePickVC
@@ -751,11 +942,36 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
 }
 
 - (void)loadCatalog {
-    self.catalog = [LCOrbitBackupEngine restoreCatalogAtURL:self.archive error:NULL];
-    NSDictionary *paths = [self.catalog[@"paths"] isKindOfClass:NSDictionary.class] ? self.catalog[@"paths"] : @{};
-    self.groupKeys = [paths.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    [self.selected removeAllObjects];
-    for (NSString *key in self.groupKeys) [self.selected addObject:key];
+    self.busy = YES;
+    LCBackupShowProgress(self.stack, self.theme, @"正在读取备份目录…");
+    NSURL *archive = self.archive;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSDictionary *catalog = [LCOrbitBackupEngine restoreCatalogAtURL:archive error:&error];
+        NSDictionary *paths = catalog[@"paths"];
+        NSMutableSet *groups = [NSMutableSet set];
+        NSMutableArray *keys = [NSMutableArray array];
+        for (NSString *key in paths) {
+            NSDictionary *files = paths[key];
+            if (!files.count) continue;
+            [keys addObject:key];
+            if (!catalog[@"mirrorID"]) continue;
+            for (NSString *file in files) {
+                NSString *scope = LCOrbitBackupScope(file);
+                if (scope && ![scope isEqual:file]) { [groups addObject:key]; break; }
+            }
+        }
+        [keys sortUsingSelector:@selector(compare:)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.catalog = catalog;
+            self.catalogError = error.localizedDescription;
+            self.groupKeys = keys;
+            self.selected = [NSMutableSet setWithArray:keys];
+            self.mirrorGroups = groups;
+            self.busy = NO;
+            [self rebuild];
+        });
+    });
 }
 
 - (NSString *)titleForGroup:(NSString *)key {
@@ -814,20 +1030,22 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
     [self rebuild];
 }
 
-- (void)mirrorUnavailable:(UISwitch *)sender {
-    sender.on = NO;
+- (void)mirrorChanged:(UISwitch *)sender {
+    self.mirror = sender.isOn && [self.mirrorGroups intersectsSet:self.selected];
+    [self rebuild];
 }
 
 - (void)confirmRestore {
-    if (!self.selected.count || self.presentedViewController) return;
+    if (self.busy || !self.selected.count || self.presentedViewController) return;
     __weak typeof(self) weakSelf = self;
+    NSString *message = [NSString stringWithFormat:@"将恢复 %lu 组内容，覆盖同名文件。", (unsigned long)self.selected.count];
+    if (self.mirror) message = [message stringByAppendingString:@"\n\n镜像恢复还会将所选目录中备份未包含的普通文件移至对应根目录的 .lcorbit-mirror-… 隔离目录。未选分组和排除项不清理。请先关闭相关应用，确认备份来源可信。"];
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:@"恢复所选"
-                         message:[NSString stringWithFormat:@"将恢复 %lu 组内容",
-                                  (unsigned long)self.selected.count]
+        alertControllerWithTitle:self.mirror ? @"确认全量镜像恢复？" : @"恢复所选"
+                         message:message
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:self.mirror ? @"确认镜像恢复" : @"恢复" style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *action) {
         (void)action;
         [weakSelf runRestore];
@@ -836,32 +1054,52 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
 }
 
 - (void)runRestore {
+    if (self.busy || !self.selected.count) return;
+    if (LCBackupOperationRunning) {
+        LCBackupAlert(self, @"恢复所选", @"已有备份或恢复任务正在进行中");
+        return;
+    }
+    self.busy = YES;
+    LCBackupOperationRunning = YES;
+    self.navigationItem.hidesBackButton = YES;
+    BOOL mirror = self.mirror;
+    LCOrbitBackupStatus report = LCBackupShowProgress(self.stack, self.theme, @"准备恢复");
     NSURL *archive = self.archive;
     NSSet<NSString *> *selection = [self.selected copy];
     NSDictionary *catalog = self.catalog;
-    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
+        __block NSString *result = nil;
         BOOL ok = [LCOrbitBackupEngine mergeArchiveAtURL:archive
                                                   roots:[LCOrbitBackupEngine roots]
                                                 catalog:catalog
                                               selection:selection
-                                                 mirror:NO
+                                                 mirror:mirror
                                                progress:nil
+                                                 status:^(NSString *phase, NSUInteger files, unsigned long long bytes, double fraction) {
+            report(phase, files, bytes, fraction);
+            if (fraction == 1) result = [NSString stringWithFormat:@"已恢复 %lu 个文件 · %@\n%@",
+                (unsigned long)files, [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile], phase];
+        }
                                                   error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
-            LCBackupAlert(weakSelf, @"恢复所选", ok ? @"已完成" : (error.localizedDescription ?: @"恢复失败"));
+            LCBackupOperationRunning = NO;
+            self.busy = NO;
+            self.navigationItem.hidesBackButton = NO;
+            self.mirror = NO;
+            [self rebuild];
+            LCBackupAlert(self, @"恢复所选", ok ? result : (error.localizedDescription ?: @"恢复失败"));
         });
     });
 }
 
 - (void)rebuild {
-    if (!self.stack) return;
+    if (!self.stack || self.busy) return;
     LCBackupClearStack(self.stack);
 
     if (!self.groupKeys.count) {
         LCBackupAddGroup(self.stack, nil, @[
-            LCBackupRow(@"这个备份里没有可恢复的内容", nil, NO, NO, self.theme, nil, NULL)
+            LCBackupRow(self.catalogError ?: @"这个备份里没有可恢复的内容", nil, NO, NO, self.theme, nil, NULL)
         ], self.theme);
         return;
     }
@@ -877,18 +1115,29 @@ static NSString *LCBackupSnapshotSize(NSURL *url) {
     LCBackupAddGroup(self.stack, @"基础数据", [self pickRowsForKeys:[self keysInBaseGroup]], self.theme);
     LCBackupAddGroup(self.stack, @"应用及数据", [self pickRowsForKeys:[self keysInAppGroup]], self.theme);
 
+    BOOL canMirror = [self.mirrorGroups intersectsSet:self.selected];
+    if (!canMirror) self.mirror = NO;
     LCBackupAddGroup(self.stack, @"恢复方式", @[
         [LCOrbitSettingsViews switchRowWithTitle:@"全量镜像恢复"
-                                            isOn:NO
-                                         enabled:NO tag:601 theme:self.theme
-                                          target:self action:@selector(mirrorUnavailable:)]
+                                            isOn:self.mirror
+                                         enabled:canMirror tag:601 theme:self.theme
+                                          target:self action:@selector(mirrorChanged:)]
     ], self.theme);
+    UILabel *hint = [UILabel new];
+    hint.font = [UIFont systemFontOfSize:13];
+    hint.textColor = self.theme.secondary;
+    hint.numberOfLines = 0;
+    hint.text = !self.catalog[@"mirrorID"] ? @"此备份缺少完整目录清单，仅支持合并恢复。请用新版重新备份后再使用镜像恢复。" :
+        !canMirror ? @"请选择至少一个包含完整目录的分组。" :
+        self.mirror ? @"仅清理所选目录中的多余文件。单独文件只覆盖，不清理同级内容。" : @"默认合并恢复，保留现有的其他文件。";
+    [self.stack addArrangedSubview:hint];
 
-    UIButton *confirm = [UIButton buttonWithType:UIButtonTypeSystem];
-    [confirm setTitle:@"恢复所选" forState:UIControlStateNormal];
+    UIButton *confirm = [UIButton buttonWithType:UIButtonTypeCustom];
+    [confirm setTitle:[NSString stringWithFormat:@"恢复所选（%lu）", (unsigned long)self.selected.count] forState:UIControlStateNormal];
+    [confirm setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     confirm.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-    confirm.backgroundColor = self.theme.accent;
-    confirm.tintColor = UIColor.whiteColor;
+    confirm.backgroundColor = !self.selected.count ? UIColor.systemGrayColor :
+        (self.mirror ? UIColor.systemRedColor : UIColor.systemBlueColor);
     confirm.layer.cornerRadius = 12;
     confirm.enabled = self.selected.count > 0;
     confirm.alpha = confirm.enabled ? 1.0 : 0.4;

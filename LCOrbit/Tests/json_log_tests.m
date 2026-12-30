@@ -78,12 +78,14 @@ int main(int argc,const char **argv) { @autoreleasepool {
     [logger clearKind:@"runtime"];
     NSString *large=[@"x" stringByPaddingToLength:16000 withString:@"x" startingAtIndex:0];
     for(int index=0;index<50;index++) [logger appendEvent:@"large" details:large kind:@"runtime"];
+    (void)[logger dataForKind:@"runtime"]; // Wait for async append queue before direct filesystem assertions.
     NSString *file=LogPath(logger,@"runtime"),*old=[file.stringByDeletingPathExtension stringByAppendingString:@".old.json"];
     Check([[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil] fileSize]<=262144,@"current JSON file stays within size limit");
     Check([[NSFileManager.defaultManager attributesOfItemAtPath:old error:nil] fileSize]<=262144 &&
         [NSFileManager.defaultManager fileExistsAtPath:old],@"rotated JSON file stays bounded");
     Check([Read(logger,@"runtime")[@"events"] count]>1,@"rotated export remains valid JSON with history");
     [logger appendEvent:@"oversized" details:[large stringByPaddingToLength:500000 withString:large startingAtIndex:0] kind:@"runtime"];
+    (void)[logger dataForKind:@"runtime"];
     Check([[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil] fileSize]<=262144,@"oversized event cannot grow log without bound");
     Write(file,@"{broken");[logger appendEvent:@"recovered" details:nil kind:@"runtime"];
     Check([Read(logger,@"runtime")[@"events"] isKindOfClass:NSArray.class],@"malformed current file recovers to parseable JSON");

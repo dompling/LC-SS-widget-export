@@ -1,6 +1,7 @@
 #import "LCOrbitGuestService.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitMultitask.h"
+#import "LCOrbitUpdateLaunchGuard.h"
 #import <objc/message.h>
 #import <stdlib.h>
 
@@ -170,6 +171,9 @@ static NSDictionary *LegacyTarget(NSString *path,NSString *uuid) {
 static BOOL LaunchTarget(NSDictionary *target,NSError **error) {
     if(!Flag(target[@"launchable"]))
         return Fail(error,LCOrbitGuestErrorIneligible,@"请先从 LC 启动此 App。");
+    // 正在更新的 App 不允许打开（等待中/下载中会顺手取消该 App 的更新，安装中只拒绝）。
+    if(LCOrbitUpdateBlocksGuest(target,error))
+        return NO;
     if([LCOrbitMultitask isEnabled]) {
         if(Flag(target[@"classicOnly"]))
             return Fail(error,LCOrbitGuestErrorIneligible,@"此 App 使用经典兼容模式，请从 LC 原入口启动。");

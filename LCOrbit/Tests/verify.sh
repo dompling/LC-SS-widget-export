@@ -60,8 +60,11 @@ grep -Fq 'LCOpenSideStore' "$ROOT/LCOrbit/Core/LCOrbitGuestService.m"
 grep -Fq 'if(created) _window.hidden=NO' "$ROOT/LCOrbit/Core/LCOrbitOverlayManager.m"
 # The developer-only tweak-to-host option should display an overlay in LC UI
 # without loosening the existing Guest, SideStore, or LiveProcess exclusions.
+# isHostUI is bundle-based now: no guestInfo plus a main-host process check.
 grep -Fq '+ (BOOL)isHostUI' "$ROOT/LCOrbit/Core/LCOrbitHost.m"
-grep -Fq 'boolForKey:@"LCLoadTweaksToSelf"' "$ROOT/LCOrbit/Core/LCOrbitHost.m"
+grep -Fq 'return ![self guestInfo] && [self isMainHostProcess];' "$ROOT/LCOrbit/Core/LCOrbitHost.m"
+grep -Fq 'isLiveProcess' "$ROOT/LCOrbit/Core/LCOrbitHost.m"
+grep -Fq 'isSideStore' "$ROOT/LCOrbit/Core/LCOrbitHost.m"
 grep -Fq 'if(!scene || (!GuestInfo() && !FMHostUI())) return;' "$ROOT/LCFloatingMenu/LCFloatingMenu.m"
 grep -Fq 'if(FMHostUI()) return;' "$ROOT/LCFloatingMenu/LCFloatingMenu.m"
 grep -Fq 'lc-host-foreground' "$ROOT/LCFloatingMenu/LCFloatingMenu.m"

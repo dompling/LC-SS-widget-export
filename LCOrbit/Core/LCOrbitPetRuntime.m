@@ -46,6 +46,38 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
     return out.count ? out : nil;
 }
 
+static dispatch_queue_t PetDecodeQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        queue = dispatch_queue_create("LCOrbit.pet-decode", attr);
+    });
+    return queue;
+}
+
+static NSCache<NSString *, LCOrbitPetClip *> *PetClipCache(void) {
+    static NSCache<NSString *, LCOrbitPetClip *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 24;
+    });
+    return cache;
+}
+
+static NSString *PetClipCacheKey(LCOrbitInstalledPet *pet, NSString *assetToken, CGFloat maxPixelSize) {
+    CGFloat clamped = MAX(64.0, MIN(512.0, maxPixelSize));
+    return [NSString stringWithFormat:@"%@|%@|%@|%ld",
+            pet.selectionKey ?: @"",
+            pet.folderPath ?: @"",
+            assetToken ?: @"",
+            (long)lround(clamped)];
+}
+
+static const NSUInteger PetRingFrameLimit = 32;
+static const NSUInteger PetRingByteBudget = 8 * 1024 * 1024;
+
 @implementation LCOrbitPetClip {
     CGImageRef _codexSheet;
     NSInteger _codexRow;
@@ -56,6 +88,10 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
     NSArray<NSNumber *> *_delaysMs;
     NSArray<NSNumber *> *_cumEndsMs;
     NSMutableDictionary<NSNumber *, id> *_ringCache;
+    NSMutableDictionary<NSNumber *, NSNumber *> *_ringCosts;
+    NSMutableArray<NSNumber *> *_lruOrder;
+    NSUInteger _ringBytes;
+    NSMutableSet<NSNumber *> *_inFlightIndices;
 }
 
 - (void)dealloc {
@@ -63,10 +99,42 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
     if (_imgSource) CFRelease(_imgSource);
 }
 
++ (instancetype)cachedClipForPet:(LCOrbitInstalledPet *)pet
+                      assetToken:(NSString *)assetToken
+                    maxPixelSize:(CGFloat)maxPixelSize {
+    if (!pet || !assetToken.length) return nil;
+    return [PetClipCache() objectForKey:PetClipCacheKey(pet, assetToken, maxPixelSize)];
+}
+
++ (void)loadClipForPet:(LCOrbitInstalledPet *)pet
+            assetToken:(NSString *)assetToken
+          maxPixelSize:(CGFloat)maxPixelSize
+            completion:(void (^)(LCOrbitPetClip * _Nullable))completion {
+    if (!pet || !assetToken.length) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+        return;
+    }
+    LCOrbitPetClip *cached = [self cachedClipForPet:pet assetToken:assetToken maxPixelSize:maxPixelSize];
+    if (cached) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(cached); });
+        return;
+    }
+    dispatch_async(PetDecodeQueue(), ^{
+        LCOrbitPetClip *clip = [self clipForPet:pet assetToken:assetToken maxPixelSize:maxPixelSize];
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(clip); });
+        }
+    });
+}
+
 + (instancetype)clipForPet:(LCOrbitInstalledPet *)pet
                 assetToken:(NSString *)assetToken
               maxPixelSize:(CGFloat)maxPixelSize {
     if (!pet || !assetToken.length) return nil;
+    NSString *cacheKey = PetClipCacheKey(pet, assetToken, maxPixelSize);
+    LCOrbitPetClip *cached = [PetClipCache() objectForKey:cacheKey];
+    if (cached) return cached;
+
     NSInteger codexRow = LCOrbitCodexRowFromToken(assetToken);
     NSString *sheetPath = [pet.folderPath stringByAppendingPathComponent:@"spritesheet.webp"];
     if (codexRow >= 0 && [NSFileManager.defaultManager fileExistsAtPath:sheetPath]) {
@@ -89,7 +157,11 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
         clip->_cumEndsMs = ends;
         clip->_frameCount = delays.count;
         clip->_totalDurationMs = acc;
-        clip->_ringCache = [NSMutableDictionary dictionaryWithCapacity:8];
+        clip->_ringCache = [NSMutableDictionary dictionaryWithCapacity:16];
+        clip->_ringCosts = [NSMutableDictionary dictionaryWithCapacity:16];
+        clip->_lruOrder = [NSMutableArray arrayWithCapacity:16];
+        clip->_inFlightIndices = [NSMutableSet set];
+        [PetClipCache() setObject:clip forKey:cacheKey];
         return clip;
     }
 
@@ -127,7 +199,11 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
     clip->_totalDurationMs = acc;
     clip->_delaysMs = delays;
     clip->_cumEndsMs = ends;
-    clip->_ringCache = [NSMutableDictionary dictionaryWithCapacity:8];
+    clip->_ringCache = [NSMutableDictionary dictionaryWithCapacity:16];
+    clip->_ringCosts = [NSMutableDictionary dictionaryWithCapacity:16];
+    clip->_lruOrder = [NSMutableArray arrayWithCapacity:16];
+    clip->_inFlightIndices = [NSMutableSet set];
+    [PetClipCache() setObject:clip forKey:cacheKey];
     return clip;
 }
 
@@ -151,34 +227,96 @@ static NSArray<NSNumber *> *ParseAPNGDelaysSec(NSData *data) {
     return lo;
 }
 
-- (CGImageRef)copyFrameAtIndex:(NSUInteger)index {
+- (CGImageRef)copyCachedFrameAtIndex:(NSUInteger)index {
     if (index >= _frameCount) return NULL;
+    NSNumber *key = @(index);
     @synchronized (_ringCache) {
-        id cached = _ringCache[@(index)];
-        if (cached) return CGImageRetain((__bridge CGImageRef)cached);
+        id cached = _ringCache[key];
+        if (!cached) return NULL;
+        [_lruOrder removeObject:key];
+        [_lruOrder addObject:key];
+        return CGImageRetain((__bridge CGImageRef)cached);
     }
-    CGImageRef decoded = NULL;
-    if (_codexSheet && _codexRow >= 0) {
-        decoded = CGImageCreateWithImageInRect(_codexSheet, CGRectMake(index * 192, _codexRow * 208, 192, 208));
-    } else if (_svgDoc) {
-        decoded = [_svgDoc copyImageAtTime:(double)index / 24.0 pixels:(size_t)lround(_maxPx)];
-    } else if (_imgSource) {
-        NSDictionary *opts = @{
-            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (id)kCGImageSourceThumbnailMaxPixelSize: @(lround(_maxPx)),
-            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (id)kCGImageSourceShouldCacheImmediately: @YES
-        };
-        decoded = CGImageSourceCreateThumbnailAtIndex(_imgSource, index, (__bridge CFDictionaryRef)opts);
-        if (!decoded) decoded = CGImageSourceCreateImageAtIndex(_imgSource, index, NULL);
-    }
-    if (decoded) {
-        @synchronized (_ringCache) {
-            if (_ringCache.count >= 6) [_ringCache removeAllObjects];
-            _ringCache[@(index)] = (__bridge id)decoded;
+}
+
+- (void)storeFrame:(CGImageRef)decoded atIndex:(NSUInteger)index {
+    if (!decoded) return;
+    NSNumber *key = @(index);
+    NSUInteger cost = CGImageGetBytesPerRow(decoded) * CGImageGetHeight(decoded);
+    @synchronized (_ringCache) {
+        NSNumber *prevCost = _ringCosts[key];
+        if (prevCost) _ringBytes = (_ringBytes >= prevCost.unsignedIntegerValue) ? (_ringBytes - prevCost.unsignedIntegerValue) : 0;
+        _ringCache[key] = (__bridge id)decoded;
+        _ringCosts[key] = @(cost);
+        _ringBytes += cost;
+        [_lruOrder removeObject:key];
+        [_lruOrder addObject:key];
+        // Reason: Evict least-recently-used frames incrementally instead of wiping the whole cache.
+        while (_lruOrder.count > 1 &&
+               (_lruOrder.count > PetRingFrameLimit || _ringBytes > PetRingByteBudget)) {
+            NSNumber *oldest = _lruOrder.firstObject;
+            [_lruOrder removeObjectAtIndex:0];
+            NSNumber *oldCost = _ringCosts[oldest];
+            if (oldCost) _ringBytes = (_ringBytes >= oldCost.unsignedIntegerValue) ? (_ringBytes - oldCost.unsignedIntegerValue) : 0;
+            [_ringCache removeObjectForKey:oldest];
+            [_ringCosts removeObjectForKey:oldest];
         }
     }
+}
+
+- (CGImageRef)copyFrameAtIndex:(NSUInteger)index {
+    if (index >= _frameCount) return NULL;
+    CGImageRef cached = [self copyCachedFrameAtIndex:index];
+    if (cached) return cached;
+    CGImageRef decoded = NULL;
+    @synchronized (self) {
+        cached = [self copyCachedFrameAtIndex:index];
+        if (cached) return cached;
+        if (_codexSheet && _codexRow >= 0) {
+            decoded = CGImageCreateWithImageInRect(_codexSheet, CGRectMake(index * 192, _codexRow * 208, 192, 208));
+        } else if (_svgDoc) {
+            decoded = [_svgDoc copyImageAtTime:(double)index / 24.0 pixels:(size_t)lround(_maxPx)];
+        } else if (_imgSource) {
+            NSDictionary *opts = @{
+                (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                (id)kCGImageSourceThumbnailMaxPixelSize: @(lround(_maxPx)),
+                (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                (id)kCGImageSourceShouldCacheImmediately: @YES
+            };
+            decoded = CGImageSourceCreateThumbnailAtIndex(_imgSource, index, (__bridge CFDictionaryRef)opts);
+            if (!decoded) decoded = CGImageSourceCreateImageAtIndex(_imgSource, index, NULL);
+        }
+        [self storeFrame:decoded atIndex:index];
+    }
     return decoded;
+}
+
+- (void)prefetchFrameAtIndex:(NSUInteger)index completion:(void (^)(NSUInteger))completion {
+    if (index >= _frameCount) return;
+    CGImageRef cached = [self copyCachedFrameAtIndex:index];
+    if (cached) {
+        CGImageRelease(cached);
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(index); });
+        return;
+    }
+    NSNumber *key = @(index);
+    @synchronized (_inFlightIndices) {
+        if ([_inFlightIndices containsObject:key]) return;
+        [_inFlightIndices addObject:key];
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(PetDecodeQueue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        CGImageRef img = [self copyFrameAtIndex:index];
+        if (img) CGImageRelease(img);
+        @synchronized (self->_inFlightIndices) {
+            [self->_inFlightIndices removeObject:key];
+        }
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(index); });
+        }
+    });
 }
 
 @end

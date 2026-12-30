@@ -403,6 +403,7 @@ static int LCOrbitBackupZipDeflateLevel(void) { return 2; }
     BOOL (^consume)(uint8_t *, NSUInteger) = ^BOOL(uint8_t *bytes, NSUInteger length) {
         if (length > entry.size-produced) return NO;
         produced += length;
+        if (self.readProgress) self.readProgress(produced);
         crc = (uint32_t)crc32(crc, bytes, (uInt)length);
         CC_SHA256_Update(digest, bytes, (CC_LONG)length);
         [buffer appendBytes:bytes length:length];

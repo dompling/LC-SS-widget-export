@@ -884,11 +884,24 @@ static NSString *AppDetailFormatBytes(unsigned long long bytes) {
                                                                preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     [self presentViewController:progress animated:YES completion:^{
-        [LCOrbitUpdateEngine checkForced:YES gitHubToken:@"" progress:nil completion:^(NSDictionary *summary) {
+        [LCOrbitUpdateEngine checkBundleID:weakSelf.bundleID completion:^(NSDictionary *summary) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [progress dismissViewControllerAnimated:YES completion:^{
                     [weakSelf rebuild];
                     if (weakSelf.onAppChanged) weakSelf.onAppChanged();
+                    NSString *version = summary[@"version"];
+                    NSString *message;
+                    if ([summary[@"skipped"] isEqual:@"busy"]) message = @"已有检测任务，请稍后重试。";
+                    else if ([summary[@"skipped"] isEqual:@"ineligible"]) message = @"应用未找到、已隐藏、已锁定或存在重复标识，无法单独检测。";
+                    else if (summary[@"skipped"] || summary[@"discarded"]) message = @"检测已暂停，请检查更新功能是否已开启。";
+                    else if (version.length) message = [NSString stringWithFormat:@"可更新至 %@。%@", version,
+                        [summary[@"partial"] boolValue] ? @"部分来源失败，结果可能来自缓存。" : @""];
+                    else if ([summary[@"partial"] boolValue]) message = @"部分更新来源请求失败，暂时无法确认最新版本。";
+                    else if ([weakSelf ignoredApp] || [LCOrbitUpdateBinding ignoredVersionForBundleID:weakSelf.bundleID].length)
+                        message = @"未发现可用更新，请检查忽略设置。";
+                    else if ([summary[@"matched"] boolValue]) message = @"在已匹配的来源中，当前版本已是最新。";
+                    else message = @"未匹配到可用版本，请检查检测范围、更新源或 GitHub 仓库绑定。";
+                    [weakSelf showMessage:@"检测更新" detail:message];
                 }];
             });
         }];

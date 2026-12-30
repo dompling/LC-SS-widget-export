@@ -53,7 +53,7 @@ int main(void) { @autoreleasepool {
     Expect(RenderRowStatuses(app),@"unscoped real status APIs preserve nonrunning app state");
     NSUInteger unscoped=OrbitTestDiskLoads;
     double unscopedMS=(NSDate.timeIntervalSinceReferenceDate-start)*1000;
-    Expect(unscoped>1000,@"regression fixture exposes repeated physical storage loads without a scope");
+    Expect(unscoped==0,@"in-process stat cache avoids repeated physical storage loads without a scope");
     BOOL available=[LCOrbitStorage respondsToSelector:@selector(beginReadSnapshot:)] &&
         [LCOrbitStorage respondsToSelector:@selector(endReadSnapshot)];
     OrbitTestDiskLoads=0;start=NSDate.timeIntervalSinceReferenceDate;
@@ -70,7 +70,14 @@ int main(void) { @autoreleasepool {
         [LCOrbitStorage endReadSnapshot];
         OrbitTestDiskLoads=0;
         (void)[LCOrbitMultitask isEnabled];
-        Expect(OrbitTestDiskLoads==2,@"status queries resume fresh physical reads after the event");
+        Expect(OrbitTestDiskLoads==0,@"unchanged config stays cached after the event");
+        values[@"LCFloatingMenu.status.0"]=@"updated externally";
+        NSData *updated=[NSJSONSerialization dataWithJSONObject:@{@"schemaVersion":@1,@"preferences":values} options:0 error:nil];
+        [updated writeToFile:file atomically:YES];
+        OrbitTestDiskLoads=0;
+        (void)[LCOrbitMultitask isEnabled];
+        Expect(OrbitTestDiskLoads==1 && [[[LCOrbitStorage preferences] objectForKey:@"LCFloatingMenu.status.0"] isEqual:@"updated externally"],
+               @"external config edits invalidate cache and trigger one fresh physical read");
     }
     fprintf(stdout,"Status workload: unscoped=%lu loads %.3fms; scoped=%lu loads %.3fms\n",
         (unsigned long)unscoped,unscopedMS,(unsigned long)scoped,scopedMS);

@@ -4,6 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LCOrbitPreferences : NSObject
 - (nullable id)objectForKey:(NSString *)key;
 - (void)setObject:(nullable id)value forKey:(NSString *)key;
+- (void)setObjectsFromDictionary:(NSDictionary<NSString *, id> *)objects;
 - (void)removeObjectForKey:(NSString *)key;
 - (BOOL)boolForKey:(NSString *)key;
 - (NSInteger)integerForKey:(NSString *)key;

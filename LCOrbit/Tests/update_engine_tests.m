@@ -57,6 +57,29 @@ int main(void) {
         LCOrbitUpdateQueue *cancelled = [[LCOrbitUpdateQueue alloc] initWithUpdates:@[entry] installedApps:apps];
         [cancelled cancel];
         assert(!cancelled.current && cancelled.cancelled);
+        // 单个取消：等待中/下载中可取消并计入 cancelledCount，安装中拒绝。
+        {
+            LCOrbitUpdateQueue *single = [[LCOrbitUpdateQueue alloc] initWithUpdates:@[entry] installedApps:apps];
+            assert(single.progressByBundleID[@"test.app"].showsMask);
+            assert([single cancelBundle:@"test.app"]);
+            assert(single.progressByBundleID[@"test.app"].stage == LCOrbitUpdateFailed);
+            assert(!single.current);
+            assert([single.summary[@"cancelledCount"] integerValue] == 1);
+            assert([single.summary[@"failed"] integerValue] == 0);
+            assert([single.summary[@"remaining"] integerValue] == 0);
+            assert(![single cancelBundle:@"test.app"]);
+        }
+        {
+            LCOrbitUpdateQueue *installing = [[LCOrbitUpdateQueue alloc] initWithUpdates:@[entry] installedApps:apps];
+            LCOrbitUpdateProgress *meter = installing.progressByBundleID[@"test.app"];
+            assert([meter advance:LCOrbitUpdateDownloading]);
+            assert([meter advance:LCOrbitUpdateReady]);
+            assert([meter advance:LCOrbitUpdateInstalling]);
+            assert([installing isInstallingBundle:@"test.app"]);
+            assert(![installing cancelBundle:@"test.app"]);
+            assert(installing.current != nil);
+            assert([installing.summary[@"cancelledCount"] integerValue] == 0);
+        }
         assert(LCOrbitUpdateEngine.checkScope == 2 && LCOrbitUpdateEngine.builtinSourceURLs.count == 5);
         NSMutableDictionary *merged = [NSMutableDictionary dictionary];
         dispatch_apply(80, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t index) {
@@ -99,6 +122,32 @@ int main(void) {
         assert([LCOrbitUpdateEngine checkLightWithCompletion:^(NSDictionary *summary) { dispatch_semaphore_signal(done); }]);
         assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC)) == 0);
         assert([LCOrbitUpdateEngine.updates[@"test.app"][@"latestVersion"] isEqual:@"2"]);
+        // 版本映射：源版本与已装 plist 不一致时，装完不该再提示（否则角标永不清）。
+        {
+            NSString *bid = @"test.app";
+            NSString *src = @"1.98.16";
+            NSDictionary *original = [UpdateRead(@"updates") copy];
+            UpdateWrite(@"versionMap", @{bid: @{@"src": src, @"plist": @"1.0.0", @"build": @"1"}});
+            NSMutableDictionary *fake = [original mutableCopy];
+            NSMutableDictionary *fakeEntry = [fake[bid] mutableCopy];
+            fakeEntry[@"latestVersion"] = src;
+            fake[bid] = fakeEntry;
+            UpdateWrite(@"updates", fake);
+            [LCOrbitUpdateEngine revalidate];
+            assert(!LCOrbitUpdateEngine.updates[bid]);
+            // 源再升版照常提示。
+            NSMutableDictionary *bumped = [original mutableCopy];
+            NSMutableDictionary *bumpedEntry = [bumped[bid] mutableCopy];
+            bumpedEntry[@"latestVersion"] = @"1.98.17";
+            bumped[bid] = bumpedEntry;
+            UpdateWrite(@"updates", bumped);
+            [LCOrbitUpdateEngine revalidate];
+            assert(LCOrbitUpdateEngine.updates[bid] != nil);
+            // 清理，恢复后续断言依赖的状态。
+            UpdateWrite(@"versionMap", @{});
+            UpdateWrite(@"updates", original);
+            [LCOrbitUpdateEngine revalidate];
+        }
         [LCOrbitUpdateBinding setIgnoredVersion:@"2" bundleID:@"test.app"];
         assert(!LCOrbitUpdateEngine.updates.count);
         assert([files copyItemAtPath:folder toPath:[folder stringByAppendingString:@".app"] error:NULL]);

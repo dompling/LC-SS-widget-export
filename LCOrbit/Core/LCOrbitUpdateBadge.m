@@ -2,6 +2,7 @@
 #import "LCOrbitUpdateInstall.h"
 #import "LCOrbitUpdateInstallPolicy.h"
 #import "LCOrbitUpdateEngine.h"
+#import "LCOrbitUpdateLaunchGuard.h"
 #import "LCOrbitMigration.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -10,25 +11,49 @@ NSNotificationName const LCOrbitUpdateAvailabilityDidChange = @"LCOrbitUpdateAva
 static NSDictionary<NSString *, NSDictionary *> *updates;
 static NSHashTable<UIView *> *hosts;
 static NSHashTable<UINavigationBar *> *bars;
-static char imageKey, overlayKey, buttonKey;
+static char imageKey, overlayKey, buttonKey, hostCacheKey;
 static BOOL versionStyle;
 static Class gridCellClass;
 static Class gridControllerClass;
+
+@interface LCOrbitIconHostCache : NSObject
+@property(nonatomic,weak) UIImageView *iconView;
+@property(nonatomic,weak) UILabel *bundleLabel;
+@property(nonatomic,weak) UIImage *lastGridImage;
+@property(nonatomic,copy) NSString *bundleID;
+@property(nonatomic,copy) NSString *latestVersion;
+@property(nonatomic) NSUInteger updateRevision;
+@property(nonatomic) BOOL hasUpdate;
+@property(nonatomic) BOOL showsMask;
+@property(nonatomic) NSInteger stage;
+@property(nonatomic) double fraction;
+@property(nonatomic) BOOL versionStyle;
+@property(nonatomic) CGRect iconRect;
+@property(nonatomic) CGFloat iconCornerRadius;
+@property(nonatomic) CGRect containerBounds;
+@property(nonatomic) BOOL hasRenderedState;
+@end
+@implementation LCOrbitIconHostCache @end
 
 BOOL LCOrbitHasAppUpdates(void) {
     return updates.count > 0;
 }
 
 BOOL LCOrbitIsAppsBar(UINavigationBar *bar) {
+    if (!bar.window || bar.hidden || !bar.topItem) return NO;
     if (gridControllerClass && [bar.delegate isKindOfClass:UINavigationController.class]) {
         UIViewController *top = ((UINavigationController *)bar.delegate).topViewController;
         if ([top isKindOfClass:gridControllerClass])
-            return bar.window && !bar.hidden && !top.isEditing && top.navigationItem == bar.topItem;
+            return !top.isEditing && top.navigationItem == bar.topItem;
     }
-    return bar.window && !bar.hidden && [bar.topItem.title isEqual:NSLocalizedString(@"lc.appList.myApps", nil)];
+    static NSString *myAppsTitle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ myAppsTitle = NSLocalizedString(@"lc.appList.myApps", nil); });
+    return [bar.topItem.title isEqual:myAppsTitle];
 }
 
 static char queueObserverKey, refreshPendingKey;
+static NSUInteger updateRevision;
 static BOOL checking;
 static void UpdateToolbar(UINavigationBar *bar);
 
@@ -43,9 +68,30 @@ static BOOL ContainsQueueItem(UINavigationItem *item) {
     return [item.rightBarButtonItems containsObject:entry];
 }
 
+@interface LCOrbitQueueButton : UIButton
+@property(nonatomic,strong) UILabel *countLabel;
+@property(nonatomic,weak) UINavigationBar *bar;
+@property(nonatomic) NSUInteger displayedRevision;
+@property(nonatomic,copy) NSString *badgeText;
+@end
+
+static BOOL QueueBadgeIsCurrent(UIBarButtonItem *entry) {
+    LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
+    if (!button || button.displayedRevision != updateRevision) return NO;
+    if (@available(iOS 26.0, *)) {
+        if (!updates.count) return entry.badge == nil;
+        if (!entry.badge) return NO;
+        NSString *actual = entry.badge.stringValue;
+        return actual == button.badgeText || [actual isEqual:button.badgeText];
+    }
+    return button.countLabel.hidden == (updates.count == 0) &&
+           [button.countLabel.text isEqual:@(updates.count).stringValue];
+}
+
 static void ScheduleToolbar(UINavigationBar *bar) {
-    if (!LCOrbitIsAppsBar(bar) || ContainsQueueItem(bar.topItem) ||
-        objc_getAssociatedObject(bar, &refreshPendingKey)) return;
+    if (!LCOrbitIsAppsBar(bar) || objc_getAssociatedObject(bar, &refreshPendingKey)) return;
+    if (ContainsQueueItem(bar.topItem) &&
+        QueueBadgeIsCurrent(objc_getAssociatedObject(bar.topItem, &buttonKey))) return;
     objc_setAssociatedObject(bar, &refreshPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_async(dispatch_get_main_queue(), ^{
         objc_setAssociatedObject(bar, &refreshPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -53,10 +99,6 @@ static void ScheduleToolbar(UINavigationBar *bar) {
     });
 }
 
-@interface LCOrbitQueueButton : UIButton
-@property(nonatomic,strong) UILabel *countLabel;
-@property(nonatomic,weak) UINavigationBar *bar;
-@end
 @implementation LCOrbitQueueButton
 - (instancetype)init {
     if ((self = [super initWithFrame:CGRectMake(0, 0, 40, 32)])) {
@@ -122,7 +164,8 @@ static void RefreshQueueButton(UINavigationBar *bar) {
     }
     LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
     button.bar = bar;
-    if (!ContainsQueueItem(item)) {
+    BOOL attached = ContainsQueueItem(item);
+    if (!attached) {
         [UIView performWithoutAnimation:^{
             if (@available(iOS 16.0, *)) {
                 NSArray *groups = item.trailingItemGroups ?: @[];
@@ -139,16 +182,35 @@ static void RefreshQueueButton(UINavigationBar *bar) {
     }
     BOOL installing = LCOrbitUpdateInstall.busy;
     BOOL busy = installing || checking;
+    NSString *countText = @(updates.count).stringValue;
+    BOOL shouldHideLabel = YES;
+    BOOL needsLayout = NO;
     if (@available(iOS 26.0, *)) {
-        button.countLabel.hidden = YES;
-        if (![button.countLabel.text isEqual:@(updates.count).stringValue])
-            entry.badge = updates.count ? [UIBarButtonItemBadge badgeWithCount:updates.count] : nil;
-    } else button.countLabel.hidden = !updates.count;
-    button.countLabel.text = @(updates.count).stringValue;
-    button.accessibilityLabel = installing ? @"取消更新" : (updates.count ? @"一键更新" : @"立即检测");
-    button.accessibilityValue = checking ? @"检测中…" : (installing ? @"更新中…" : button.countLabel.text);
-    [button setNeedsLayout];
-    button.enabled = !checking;
+        if (!attached || !QueueBadgeIsCurrent(entry)) {
+            UIBarButtonItemBadge *badge = updates.count ? [UIBarButtonItemBadge badgeWithCount:updates.count] : nil;
+            button.badgeText = badge.stringValue;
+            entry.badge = badge;
+            needsLayout = YES;
+        }
+    } else {
+        shouldHideLabel = !updates.count;
+    }
+    if (button.countLabel.hidden != shouldHideLabel) {
+        button.countLabel.hidden = shouldHideLabel;
+        needsLayout = YES;
+    }
+    if (![button.countLabel.text isEqualToString:countText]) {
+        button.countLabel.text = countText;
+        needsLayout = YES;
+    }
+    button.displayedRevision = updateRevision;
+    NSString *nextLabel = installing ? @"取消更新" : (updates.count ? @"一键更新" : @"立即检测");
+    NSString *nextValue = checking ? @"检测中…" : (installing ? @"更新中…" : countText);
+    if (![button.accessibilityLabel isEqualToString:nextLabel]) button.accessibilityLabel = nextLabel;
+    if (![button.accessibilityValue isEqualToString:nextValue]) button.accessibilityValue = nextValue;
+    if (needsLayout) [button setNeedsLayout];
+    BOOL nextEnabled = !checking;
+    if (button.enabled != nextEnabled) button.enabled = nextEnabled;
     CALayer *layer = button.imageView.layer;
     if (!busy) [layer removeAnimationForKey:@"lcorbit.spin"];
     else if (![layer animationForKey:@"lcorbit.spin"]) {
@@ -182,20 +244,36 @@ static void UpdateToolbar(UINavigationBar *bar) {
 
 /// 图标上的更新进度蒙版（仿 LCUpdateChecker 的 LCUCIconMask）：
 /// 半透明黑底 + 环形进度圈（下载中）+ 转圈（安装中/未知进度）+ 文字。
+/// 点击蒙版取消该 App 的更新（等待中/下载中）；安装中提示不可取消。
+/// 蒙版本身吃掉点击，不穿透触发 App 启动。
 @interface LCOrbitIconMask : UIView
 @property(nonatomic,strong) LCOrbitUpdateProgress *state;
+@property(nonatomic,copy) NSString *bundleID;
 @property(nonatomic,strong) UILabel *caption;
 @property(nonatomic,strong) CAShapeLayer *ring;
 @property(nonatomic,strong) UIActivityIndicatorView *spinner;
 - (void)render;
 @end
-@implementation LCOrbitIconMask
+@implementation LCOrbitIconMask {
+    BOOL _hasRendered;
+    BOOL _lastShowsMask;
+    NSInteger _lastStage;
+    BOOL _lastIndeterminate;
+    double _lastFraction;
+    NSString *_lastCaption;
+}
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        self.userInteractionEnabled = NO;
+        self.userInteractionEnabled = YES;
+        self.accessibilityLabel = @"更新进度，点击取消";
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                             action:@selector(tapCancel)];
+        [self addGestureRecognizer:tap];
         self.backgroundColor = [UIColor colorWithWhite:0.18 alpha:0.68];
         _caption = [UILabel new];
+        _caption.userInteractionEnabled = NO;
         _caption.textColor = UIColor.whiteColor;
         _caption.font = [UIFont boldSystemFontOfSize:11];
         _caption.textAlignment = NSTextAlignmentCenter;
@@ -207,10 +285,27 @@ static void UpdateToolbar(UINavigationBar *bar) {
         _ring.lineWidth = 3;
         [self.layer addSublayer:_ring];
         _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _spinner.userInteractionEnabled = NO;
         _spinner.color = UIColor.whiteColor;
         [self addSubview:_spinner];
     }
     return self;
+}
+/// 点击蒙版：取消该 App 的更新。安装阶段不允许取消，给出提示，同样不穿透。
+- (void)tapCancel {
+    NSString *bundle = self.bundleID;
+    if (!bundle.length) return;
+    LCOrbitUpdateProgress *meter = self.state;
+    if (meter.stage == LCOrbitUpdateInstalling || ![LCOrbitUpdateInstall cancelBundle:bundle]) {
+        if (meter.stage == LCOrbitUpdateInstalling) [self notifyInstalling];
+        return;
+    }
+    self.bundleID = nil;
+    [self removeFromSuperview];
+}
+- (void)notifyInstalling {
+    UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [haptic impactOccurred];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -224,6 +319,8 @@ static void UpdateToolbar(UINavigationBar *bar) {
 }
 - (void)render {
     if (!self.state.showsMask) {
+        _hasRendered = NO;
+        _lastShowsMask = NO;
         if (self.state.clearBadge) {
             [UIView animateWithDuration:0.25 animations:^{ self.alpha = 0; } completion:^(BOOL finished) {
                 [self removeFromSuperview];
@@ -233,18 +330,34 @@ static void UpdateToolbar(UINavigationBar *bar) {
         }
         return;
     }
-    BOOL downloading = self.state.stage == LCOrbitUpdateDownloading;
-    self.ring.hidden = !downloading || self.state.fraction < 0;
-    if (self.state.stage == LCOrbitUpdateInstalling || (downloading && self.state.fraction < 0))
-        [self.spinner startAnimating];
-    else
-        [self.spinner stopAnimating];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.ring.strokeEnd = MAX(0, self.state.fraction);
-    [CATransaction commit];
-    self.caption.text = self.state.caption;
-    [self setNeedsLayout];
+    NSInteger stage = self.state.stage;
+    double fraction = self.state.fraction;
+    BOOL downloading = stage == LCOrbitUpdateDownloading;
+    BOOL indeterminate = stage == LCOrbitUpdateInstalling || (downloading && fraction < 0);
+    BOOL hideRing = !downloading || fraction < 0;
+    NSString *nextCaption = self.state.caption ?: @"";
+    BOOL layoutChanged = !_hasRendered || !_lastShowsMask || _lastStage != stage ||
+        ![(_lastCaption ?: @"") isEqualToString:nextCaption];
+    if (self.ring.hidden != hideRing) self.ring.hidden = hideRing;
+    if (!_hasRendered || _lastIndeterminate != indeterminate) {
+        if (indeterminate) [self.spinner startAnimating];
+        else [self.spinner stopAnimating];
+    }
+    double clampedFraction = MAX(0, fraction);
+    if (!_hasRendered || fabs(_lastFraction - clampedFraction) > 0.002) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.ring.strokeEnd = clampedFraction;
+        [CATransaction commit];
+    }
+    if (![self.caption.text isEqualToString:nextCaption]) self.caption.text = nextCaption;
+    _hasRendered = YES;
+    _lastShowsMask = YES;
+    _lastStage = stage;
+    _lastIndeterminate = indeterminate;
+    _lastFraction = clampedFraction;
+    _lastCaption = [nextCaption copy];
+    if (layoutChanged) [self setNeedsLayout];
 }
 @end
 
@@ -254,6 +367,10 @@ static void UpdateToolbar(UINavigationBar *bar) {
 @end
 
 @implementation LCOrbitUpdateBadge
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (CGRectGetWidth(self.bounds) > 8) return [super pointInside:point withEvent:event];
+    return CGRectContainsPoint(CGRectInset(self.bounds, -5, -5), point);
+}
 - (void)showMenu {
     UIViewController *presenter = self.window.rootViewController;
     while (presenter.presentedViewController) presenter = presenter.presentedViewController;
@@ -293,34 +410,103 @@ static void UpdateIcon(UIView *host) {
     UICollectionViewCell *cell = [host isKindOfClass:gridCellClass] ? (UICollectionViewCell *)host : nil;
     UIView *container = cell ? cell.contentView : host;
     LCOrbitUpdateBadge *badge = objc_getAssociatedObject(host, &overlayKey);
-    UIImageView *icon = nil;
-    NSString *bundle = nil;
-    NSMutableArray *views = [NSMutableArray arrayWithObject:container];
-    while (views.count) {
-        UIView *view = views.lastObject;
-        [views removeLastObject];
-        if (view == badge || view == badge.maskOverlay) continue;
-        if (!cell && [view isKindOfClass:UILabel.class]) {
-            NSString *label = [(UILabel *)view text];
-            NSRange separator = [label rangeOfString:@" - " options:NSBackwardsSearch];
-            if (separator.length) bundle = [label substringFromIndex:NSMaxRange(separator)];
-        }
-        if ([view isKindOfClass:UIImageView.class]) {
-            CGSize size = view.bounds.size;
-            if ((!cell || view.superview == container) && size.width >= (cell ? 1 : 36) && fabs(size.width - size.height) < 8 &&
-                size.width > icon.bounds.size.width) icon = (UIImageView *)view;
-        }
-        [views addObjectsFromArray:view.subviews];
+    LCOrbitIconHostCache *cache = objc_getAssociatedObject(host, &hostCacheKey);
+    if (!cache) {
+        cache = [LCOrbitIconHostCache new];
+        objc_setAssociatedObject(host, &hostCacheKey, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (cell) bundle = GridBundle(cell, icon.image);
+
+    UIImageView *icon = cache.iconView;
+    UILabel *bundleLabel = cache.bundleLabel;
+    BOOL iconValid = icon && [icon isDescendantOfView:container] &&
+        (!cell || icon.superview == container);
+    BOOL labelValid = cell || (bundleLabel && [bundleLabel isDescendantOfView:container]);
+
+    NSString *bundle = nil;
+    if (!iconValid || !labelValid) {
+        icon = nil;
+        bundleLabel = nil;
+        NSMutableArray *views = [NSMutableArray arrayWithObject:container];
+        while (views.count) {
+            UIView *view = views.lastObject;
+            [views removeLastObject];
+            if (view == badge || view == badge.maskOverlay) continue;
+            if (!cell && [view isKindOfClass:UILabel.class]) {
+                NSString *label = [(UILabel *)view text];
+                NSRange separator = [label rangeOfString:@" - " options:NSBackwardsSearch];
+                if (separator.length) {
+                    bundle = [label substringFromIndex:NSMaxRange(separator)];
+                    bundleLabel = (UILabel *)view;
+                }
+            }
+            if ([view isKindOfClass:UIImageView.class]) {
+                CGSize size = view.bounds.size;
+                if ((!cell || view.superview == container) && size.width >= (cell ? 1 : 36) && fabs(size.width - size.height) < 8 &&
+                    size.width > icon.bounds.size.width) icon = (UIImageView *)view;
+            }
+            [views addObjectsFromArray:view.subviews];
+        }
+        cache.iconView = icon;
+        cache.bundleLabel = bundleLabel;
+        cache.lastGridImage = nil;
+    } else if (!cell && bundleLabel) {
+        NSString *label = bundleLabel.text;
+        NSRange separator = [label rangeOfString:@" - " options:NSBackwardsSearch];
+        if (separator.length) bundle = [label substringFromIndex:NSMaxRange(separator)];
+    }
+
+    if (cell) {
+        UIImage *img = icon.image;
+        if (img && img == cache.lastGridImage && cache.updateRevision == updateRevision) {
+            bundle = cache.bundleID;
+        } else {
+            bundle = GridBundle(cell, img);
+            cache.lastGridImage = img;
+        }
+    }
+
     NSDictionary *update = bundle ? updates[bundle] : nil;
     LCOrbitUpdateProgress *progress = bundle ? [LCOrbitUpdateInstall progressForBundle:bundle] : nil;
-    if (!icon || (!update && !progress.showsMask)) {
-        [badge removeFromSuperview];
-        [badge.maskOverlay removeFromSuperview];
-        badge.bundleID = nil;
+    BOOL showsMask = progress.showsMask;
+    BOOL hasUpdate = update != nil;
+    NSInteger stage = progress ? progress.stage : -1;
+    double fraction = progress ? progress.fraction : -1.0;
+    NSString *latestVersion = hasUpdate ? (OrbitBadgeVersion(update[@"latestVersion"]) ?: @"") : @"";
+
+    if (!icon || (!hasUpdate && !showsMask)) {
+        if (badge.superview || badge.maskOverlay.superview || badge.bundleID) {
+            [badge removeFromSuperview];
+            [badge.maskOverlay removeFromSuperview];
+            badge.bundleID = nil;
+        }
+        cache.bundleID = bundle;
+        cache.updateRevision = updateRevision;
+        cache.hasUpdate = NO;
+        cache.showsMask = NO;
+        cache.hasRenderedState = NO;
         return;
     }
+
+    CGRect rect = [icon convertRect:icon.bounds toView:container];
+    CGFloat cornerRadius = icon.layer.cornerRadius;
+    CGRect containerBounds = container.bounds;
+    BOOL sameBundle = (cache.bundleID == bundle) || [cache.bundleID isEqualToString:bundle];
+    BOOL sameVersion = [cache.latestVersion ?: @"" isEqualToString:latestVersion];
+    if (badge && cache.hasRenderedState && sameBundle && sameVersion &&
+        cache.updateRevision == updateRevision &&
+        cache.hasUpdate == hasUpdate &&
+        cache.showsMask == showsMask &&
+        cache.stage == stage &&
+        fabs(cache.fraction - fraction) <= 0.002 &&
+        cache.versionStyle == versionStyle &&
+        fabs(cache.iconCornerRadius - cornerRadius) <= 0.1 &&
+        CGRectEqualToRect(cache.iconRect, rect) &&
+        CGRectEqualToRect(cache.containerBounds, containerBounds) &&
+        badge.maskOverlay.superview == container &&
+        badge.superview == container) {
+        return;
+    }
+
     if (!badge) {
         badge = [LCOrbitUpdateBadge buttonWithType:UIButtonTypeCustom];
         [badge addTarget:badge action:@selector(showMenu) forControlEvents:UIControlEventTouchUpInside];
@@ -334,26 +520,50 @@ static void UpdateIcon(UIView *host) {
         badge.maskOverlay = mask;
         objc_setAssociatedObject(host, &overlayKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CGRect rect = [icon convertRect:icon.bounds toView:container];
+
     badge.bundleID = bundle;
-    badge.hidden = progress.showsMask;
+    if (badge.hidden != showsMask) badge.hidden = showsMask;
     LCOrbitIconMask *mask = badge.maskOverlay;
     mask.state = progress;
-    mask.hidden = !progress.showsMask;
-    mask.frame = rect;
-    mask.layer.cornerRadius = icon.layer.cornerRadius;
+    mask.bundleID = bundle;
+    if (mask.hidden != !showsMask) mask.hidden = !showsMask;
+    if (!CGRectEqualToRect(mask.frame, rect)) mask.frame = rect;
+    if (fabs(mask.layer.cornerRadius - cornerRadius) > 0.1) mask.layer.cornerRadius = cornerRadius;
     [mask render];
-    NSString *version = OrbitBadgeVersion(update[@"latestVersion"]);
-    NSString *title = versionStyle ? version : nil;
-    [badge setTitle:title forState:UIControlStateNormal];
-    badge.accessibilityLabel = [NSString stringWithFormat:@"%@ 有更新 %@", bundle, version];
-    CGFloat height = title.length ? 19 : 15;
+
+    NSString *title = versionStyle ? latestVersion : nil;
+    NSString *currentTitle = [badge titleForState:UIControlStateNormal];
+    BOOL titleChanged = (title != currentTitle) && ![title isEqualToString:currentTitle];
+    if (titleChanged) [badge setTitle:title forState:UIControlStateNormal];
+    if (!cache.hasRenderedState || !sameBundle || !sameVersion) {
+        badge.accessibilityLabel = [NSString stringWithFormat:@"%@ 有更新 %@", bundle, latestVersion];
+    }
+    CGFloat height = title.length ? 19 : 8;
     CGFloat width = title.length ? MIN(75, MAX(30, badge.titleLabel.intrinsicContentSize.width + 10)) : height;
-    badge.layer.cornerRadius = height / 2;
-    badge.frame = CGRectMake(MAX(0, MIN(CGRectGetWidth(container.bounds)-width, CGRectGetMaxX(rect)-width+8)),
-                             MAX(0, CGRectGetMinY(rect)-8), width, height);
+    CGFloat badgeRadius = height / 2;
+    CGFloat borderWidth = title.length ? 0 : 1;
+    if (fabs(badge.layer.cornerRadius - badgeRadius) > 0.1) badge.layer.cornerRadius = badgeRadius;
+    if (fabs(badge.layer.borderWidth - borderWidth) > 0.1) badge.layer.borderWidth = borderWidth;
+    if (!badge.layer.borderColor) badge.layer.borderColor = UIColor.whiteColor.CGColor;
+    CGFloat offset = title.length ? 8 : -1;
+    CGRect badgeFrame = CGRectMake(MAX(0, MIN(CGRectGetWidth(containerBounds)-width, CGRectGetMaxX(rect)-width+offset)),
+                                   MAX(0, CGRectGetMinY(rect)-offset), width, height);
+    if (!CGRectEqualToRect(badge.frame, badgeFrame)) badge.frame = badgeFrame;
     if (mask.superview != container) [container addSubview:mask];
     if (badge.superview != container) [container addSubview:badge];
+
+    cache.bundleID = bundle;
+    cache.latestVersion = latestVersion;
+    cache.updateRevision = updateRevision;
+    cache.hasUpdate = hasUpdate;
+    cache.showsMask = showsMask;
+    cache.stage = stage;
+    cache.fraction = fraction;
+    cache.versionStyle = versionStyle;
+    cache.iconRect = rect;
+    cache.iconCornerRadius = cornerRadius;
+    cache.containerBounds = containerBounds;
+    cache.hasRenderedState = YES;
 }
 
 void LCOrbitRefreshUpdateBadges(void) {
@@ -390,7 +600,7 @@ static void ObserveLayout(Class cls, BOOL toolbar) {
             UpdateIcon(view);
         } else {
             UINavigationBar *bar = (UINavigationBar *)view;
-            ScheduleToolbar(bar);
+            if (!bar.hidden && bar.topItem) ScheduleToolbar(bar);
         }
     });
     class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
@@ -398,6 +608,7 @@ static void ObserveLayout(Class cls, BOOL toolbar) {
 
 static void ReloadUpdates(void) {
     updates = LCOrbitModulesEnabled() ? LCOrbitUpdateEngine.updates : @{};
+    updateRevision++;
     versionStyle = [[LCOrbitStorage preferences] boolForKey:@"LCFloatingMenu.updateBadgeStyle"];
     LCOrbitRefreshUpdateBadges();
     [NSNotificationCenter.defaultCenter postNotificationName:LCOrbitUpdateAvailabilityDidChange object:nil
@@ -410,6 +621,8 @@ void LCOrbitStartUpdateHost(void) {
         return;
     }
     if (!LCOrbitModulesEnabled()) return;
+    // 原生网格走 LCSharedUtils，挂上启动守卫，正在更新的 App 不允许打开。
+    LCOrbitInstallUpdateLaunchGuards();
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         hosts = NSHashTable.weakObjectsHashTable;
@@ -451,6 +664,7 @@ void LCOrbitStartUpdateHost(void) {
                 [badge.maskOverlay removeFromSuperview];
                 [badge removeFromSuperview];
                 badge.bundleID = nil;
+                objc_setAssociatedObject(view, &hostCacheKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 original(view, reuse);
             });
             class_replaceMethod(cell, reuse, replacement, method_getTypeEncoding(prepare));

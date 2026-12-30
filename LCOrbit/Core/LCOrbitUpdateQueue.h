@@ -33,4 +33,9 @@ FOUNDATION_EXPORT BOOL LCOrbitGridVerified(BOOL identity, BOOL version, BOOL bui
 @property(nonatomic,readonly) BOOL cancelled;
 - (void)finishCurrentWithSuccess:(BOOL)success;
 - (void)cancel;
+/// 取消队列里单个 App。等待中/下载中可取消，安装中拒绝（避免损坏应用）。
+/// 返回 YES 表示该 App 的进度已进入终态；取消的是当前项时，调用方需继续 startNext。
+- (BOOL)cancelBundle:(NSString *)bundleID;
+/// 该 bundle 是否处于安装阶段（已建 ticket / 已进入 Installing）。
+- (BOOL)isInstallingBundle:(NSString *)bundleID;
 @end

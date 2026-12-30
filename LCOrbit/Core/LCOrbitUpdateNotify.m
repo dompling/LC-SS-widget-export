@@ -1,12 +1,47 @@
 #import "LCOrbitUpdateNotify.h"
 #import "LCOrbitUpdateEngineInternal.h"
+#import "LCOrbitLog.h"
+#import "LCOrbitHost.h"
 #import <UserNotifications/UserNotifications.h>
 
 static NSString *const kNotifiedVersionsKey = @"notifiedVersions";
 static NSString *const kNotifyEnabledKey = @"LCFloatingMenu.updateNotifyEnabled";
 static NSMutableSet *pending;
 
+@interface LCOrbitUpdateNotify () <UNUserNotificationCenterDelegate>
+@end
+
+@implementation LCOrbitUpdateNotify (Presentation)
++ (void)prepareForegroundNotifications {
+    if (![LCOrbitHost isHostUI]) return;
+    static LCOrbitUpdateNotify *presenter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ presenter = [LCOrbitUpdateNotify new]; });
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    if (!center.delegate) center.delegate = presenter;
+    else if (center.delegate != presenter)
+        [LCOrbitLog appendEvent:@"update-notify" details:@"existing-host-delegate" kind:@"runtime"];
+}
+@end
+
 @implementation LCOrbitUpdateNotify
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    NSString *identifier = notification.request.identifier;
+    if (![identifier hasPrefix:@"LCOrbit.test."] && ![identifier hasPrefix:@"LCOrbit.update."]) {
+        completionHandler(UNNotificationPresentationOptionNone);
+        return;
+    }
+    if (@available(iOS 14.0, *)) {
+        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
+                          UNNotificationPresentationOptionSound);
+    } else {
+        completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+    }
+    [LCOrbitLog appendEvent:@"update-notify" details:@"foreground-presentation-requested" kind:@"runtime"];
+}
 
 + (BOOL)notifyEnabled {
     id v = [[LCOrbitStorage preferences] objectForKey:kNotifyEnabledKey];
@@ -19,7 +54,15 @@ static NSMutableSet *pending;
 
 + (void)notifyNewUpdatesFrom:(NSDictionary<NSString *, NSDictionary *> *)previous
                           to:(NSDictionary<NSString *, NSDictionary *> *)current {
-    if (!LCOrbitModulesEnabled() || ![self notifyEnabled]) return;
+    if (!current.count) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self notifyNewUpdatesFrom:previous to:current]; });
+        return;
+    }
+    if (!LCOrbitModulesEnabled() || ![self notifyEnabled]) {
+        [LCOrbitLog appendEvent:@"update-notify" details:@"disabled" kind:@"runtime"];
+        return;
+    }
     NSMutableArray<NSDictionary *> *fresh = [NSMutableArray array];
     NSMutableSet *keys = [NSMutableSet set];
     @synchronized (self) {
@@ -35,8 +78,20 @@ static NSMutableSet *pending;
         }
         [pending unionSet:keys];
     }
-    if (!fresh.count) return;
+    if (!fresh.count) {
+        [LCOrbitLog appendEvent:@"update-notify" details:@"already-notified-or-pending" kind:@"runtime"];
+        return;
+    }
+    [self prepareForegroundNotifications];
+    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    void (^endTask)(void) = ^{
+        if (task == UIBackgroundTaskInvalid) return;
+        [UIApplication.sharedApplication endBackgroundTask:task];
+        task = UIBackgroundTaskInvalid;
+    };
+    task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"LCOrbitUpdateNotify" expirationHandler:endTask];
     void (^finish)(BOOL) = ^(BOOL sent) {
+        dispatch_async(dispatch_get_main_queue(), endTask);
         @synchronized (self) {
             [pending minusSet:keys];
             if (!sent) return;
@@ -84,6 +139,7 @@ static NSMutableSet *pending;
                                                                              content:content
                                                                              trigger:nil];
         [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+            [LCOrbitLog appendEvent:@"update-notify" details:error.localizedDescription ?: @"request-accepted" kind:@"runtime"];
             finish(!error);
         }];
     };
@@ -96,7 +152,11 @@ static NSMutableSet *pending;
             schedule();
             return;
         }
-        if (status == UNAuthorizationStatusDenied) { finish(NO); return; }
+        if (status == UNAuthorizationStatusDenied) {
+            [LCOrbitLog appendEvent:@"update-notify" details:@"permission-denied" kind:@"runtime"];
+            finish(NO);
+            return;
+        }
         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert |
                                                   UNAuthorizationOptionBadge |
                                                   UNAuthorizationOptionSound)

@@ -2,6 +2,7 @@
 #import "LCOrbitBackupCheckpoint.h"
 #import "LCOrbitStorage.h"
 #import "LCOrbitBackupRestore.h"
+#import "LCOrbitBackupSource.h"
 #import "LCOrbitHost.h"
 #import <assert.h>
 
@@ -114,6 +115,15 @@ int main(int argc, const char **argv) {
         reader = [LCOrbitBackupZipReader readerWithPath:only.path];
         assert(reader.entries.count == 2 && [reader.entries.firstObject.name hasPrefix:@"documents/SideStoreInfoBackup-"]);
         assert([LCOrbitBackupEngine verifyArchiveAtURL:only error:NULL]);
+        // 删除单个备份：只删选中的 zip，其他备份不受影响。
+        NSURL *keep = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"LCOrbitBackup-keep.zip"]];
+        NSURL *drop = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"LCOrbitBackup-drop.zip"]];
+        assert([data writeToURL:keep atomically:YES]);
+        assert([data writeToURL:drop atomically:YES]);
+        assert([LCOrbitBackupSource deleteSnapshot:drop error:NULL]);
+        assert(![files fileExistsAtPath:drop.path]);
+        assert([files fileExistsAtPath:keep.path]);
+        assert(![LCOrbitBackupSource deleteSnapshot:drop error:NULL]);
         puts("Backup tests PASS");
     }
 }

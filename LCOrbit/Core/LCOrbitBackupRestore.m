@@ -87,6 +87,10 @@ static NSString *BackupRestoreGroup(NSString *path) {
     return [[c subarrayWithRange:NSMakeRange(0,end+1)] componentsJoinedByString:@"/"];
 }
 
+NSString *LCOrbitBackupScope(NSString *path) {
+    return BackupRestorePrefix(path, YES) ?: BackupRestorePrefix(path, NO) ?: BackupRestoreGroup(path);
+}
+
 NSDictionary *LCOrbitBackupGroups(LCOrbitBackupZipReader *reader) {
     NSMutableDictionary *metadata = [NSMutableDictionary dictionary], *titles = [NSMutableDictionary dictionary];
     NSMutableSet *apps = [NSMutableSet set], *containers = [NSMutableSet set];

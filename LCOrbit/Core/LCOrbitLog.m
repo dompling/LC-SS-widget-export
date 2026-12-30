@@ -6,12 +6,40 @@
 #import <sys/stat.h>
 #import <fcntl.h>
 #import <unistd.h>
+#import <stdlib.h>
 
 @interface LCOrbitStorage (LogDirectory)
 + (nullable NSString *)rootPath;
 @end
 
 static const NSUInteger LogLimit=262144;
+static char LogQueueKey;
+static dispatch_queue_t LogQueue(void);
+static void FlushLogQueue(void) {
+    dispatch_queue_t queue=LogQueue();
+    if(dispatch_get_specific(&LogQueueKey)) return;
+    dispatch_sync(queue, ^{});
+}
+static dispatch_queue_t LogQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr=dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        queue=dispatch_queue_create("LCOrbit.log", attr);
+        dispatch_queue_set_specific(queue, &LogQueueKey, &LogQueueKey, NULL);
+        // Reason: Ensure buffered async writes hit disk before normal process exit (including test workers).
+        atexit(FlushLogQueue);
+    });
+    return queue;
+}
+static NSString *FormatTimestamp(NSDate *date) {
+    static NSISO8601DateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ formatter=[NSISO8601DateFormatter new]; });
+    @synchronized(formatter) {
+        return [formatter stringFromDate:date]?:@"";
+    }
+}
 static BOOL Kind(NSString *kind) { return [kind isEqual:@"runtime"] || [kind isEqual:@"tweaks"]; }
 static BOOL Regular(NSString *path) {
     struct stat info;
@@ -19,7 +47,7 @@ static BOOL Regular(NSString *path) {
 }
 static NSData *Encode(NSArray *events) {
     return [NSJSONSerialization dataWithJSONObject:@{@"schemaVersion":@1,@"events":events}
-        options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:nil];
+        options:0 error:nil];
 }
 static NSArray *ReadEvents(NSString *path) {
     if(!Regular(path) || [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil] fileSize]>LogLimit) return nil;
@@ -34,23 +62,56 @@ static NSArray *ReadEvents(NSString *path) {
 static NSString *OldPath(NSString *path) {
     return [path.stringByDeletingPathExtension stringByAppendingString:@".old.json"];
 }
-static NSDictionary *Event(NSString *event,id details) {
-    NSISO8601DateFormatter *format=[NSISO8601DateFormatter new];
-    NSString *guest=[LCOrbitHost guestIdentifier]?:@"unknown";
-    NSMutableDictionary *record=[@{@"timestamp":[format stringFromDate:NSDate.date],
+static id SnapshotJSONDetails(id details) {
+    if(!details) return nil;
+    if([details isKindOfClass:NSString.class] || [details isKindOfClass:NSNumber.class]) return details;
+    if([details isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *copy=[NSMutableDictionary dictionaryWithCapacity:[details count]];
+        for(id k in details) {
+            if(![k isKindOfClass:NSString.class]) return [details description]?:@"";
+            id v=SnapshotJSONDetails(details[k]);
+            if(v) copy[k]=v;
+        }
+        return copy;
+    }
+    if([details isKindOfClass:NSArray.class]) {
+        NSMutableArray *copy=[NSMutableArray arrayWithCapacity:[details count]];
+        for(id item in details) {
+            id v=SnapshotJSONDetails(item);
+            [copy addObject:v?:NSNull.null];
+        }
+        return copy;
+    }
+    return [details description]?:@"";
+}
+static NSMutableDictionary *MakeRawEvent(NSString *event,id details) {
+    NSString *guest=[[LCOrbitHost guestIdentifier] copy]?:@"unknown";
+    NSMutableDictionary *record=[@{@"timestamp":FormatTimestamp(NSDate.date),
         @"guestID":guest,@"context":[LCOrbitHost isHostUI]?@"lc-host":@"guest",
-        @"pid":@(getpid()),@"event":[event isKindOfClass:NSString.class]?event:@"unknown"} mutableCopy];
-    if(details) record[@"details"]=details;
-    if(![NSJSONSerialization isValidJSONObject:record]) record[@"details"]=[details description]?:@"";
-    NSData *encoded=Encode(@[record]);
-    if(encoded.length>LogLimit/2) {
-        NSString *text=[details description]?:@"";
-        record[@"details"]=[text substringToIndex:MIN(text.length,8192)];
-        record[@"truncated"]=@YES;
-        record[@"event"]=[record[@"event"] substringToIndex:MIN([record[@"event"] length],256)];
-        record[@"guestID"]=[guest substringToIndex:MIN(guest.length,512)];
+        @"pid":@(getpid()),@"event":[event isKindOfClass:NSString.class]?[event copy]:@"unknown"} mutableCopy];
+    if(details) {
+        id snapshot=SnapshotJSONDetails(details);
+        if(snapshot) record[@"details"]=snapshot;
     }
     return record;
+}
+static NSDictionary *FinalizeEvent(NSMutableDictionary *record) {
+    if(![NSJSONSerialization isValidJSONObject:record])
+        record[@"details"]=[record[@"details"] description]?:@"";
+    NSData *encoded=Encode(@[record]);
+    if(encoded.length>LogLimit/2) {
+        NSString *text=[record[@"details"] description]?:@"";
+        record[@"details"]=[text substringToIndex:MIN(text.length,8192)];
+        record[@"truncated"]=@YES;
+        NSString *ev=record[@"event"];
+        if([ev isKindOfClass:NSString.class]) record[@"event"]=[ev substringToIndex:MIN(ev.length,256)];
+        NSString *guest=record[@"guestID"];
+        if([guest isKindOfClass:NSString.class]) record[@"guestID"]=[guest substringToIndex:MIN(guest.length,512)];
+    }
+    return record;
+}
+static NSDictionary *Event(NSString *event,id details) {
+    return FinalizeEvent(MakeRawEvent(event, details));
 }
 static BOOL EnsureDirectory(NSString *directory) {
     NSFileManager *fm=NSFileManager.defaultManager;
@@ -93,7 +154,7 @@ static BOOL WriteImportedEvents(NSArray *events,NSString *path) {
 }
 // A separate marker survives rotation and clear, so old plaintext history is
 // never resurrected after the user clears the JSON log.
-static void ImportLegacy(NSString *path,NSString *kind) {
+static void ImportLegacy(NSString *path,NSString *kind,NSString *maxTimestamp) {
     NSString *marker=[path stringByAppendingString:@".migrated"];
     NSFileManager *fm=NSFileManager.defaultManager;
     if([fm fileExistsAtPath:marker]) return;
@@ -115,7 +176,10 @@ static void ImportLegacy(NSString *path,NSString *kind) {
             text=[[NSString alloc] initWithData:[tail subdataWithRange:NSMakeRange(skip,tail.length-skip)] encoding:NSUTF8StringEncoding];
         for(NSUInteger offset=0;offset<text.length;) {
             NSRange range=[text rangeOfComposedCharacterSequencesForRange:NSMakeRange(offset,MIN((NSUInteger)16384,text.length-offset))];
-            [events addObject:Event(@"legacy-import",@{@"source":file.lastPathComponent,@"text":[text substringWithRange:range]})];
+            NSMutableDictionary *entry=[Event(@"legacy-import",@{@"source":file.lastPathComponent,@"text":[text substringWithRange:range]}) mutableCopy];
+            if(maxTimestamp.length && [entry[@"timestamp"] compare:maxTimestamp]==NSOrderedDescending)
+                entry[@"timestamp"]=maxTimestamp;
+            [events addObject:entry];
             offset=NSMaxRange(range);
         }
     }
@@ -140,64 +204,86 @@ static NSMutableArray *CurrentEvents(NSString *path) {
     return root.length?[[root stringByAppendingPathComponent:@"logs"] stringByAppendingPathComponent:[kind stringByAppendingString:@".json"]]:nil;
 }
 + (void)appendEvent:(NSString *)event details:(id)details kind:(NSString *)kind {
-    @try { @synchronized(self) {
-        NSString *path=[self pathForKind:kind];if(!path) return;
-        int descriptor=Lock(path);if(descriptor<0) return;
-        @try {
-            ImportLegacy(path,kind);
-            NSMutableArray *events=CurrentEvents(path);
-            [events addObject:Event(event,details)];
-            NSData *bytes=Encode(events);
-            if(bytes.length>LogLimit) {
-                NSArray *previous=[events subarrayWithRange:NSMakeRange(0,events.count-1)];
-                NSData *old=Encode(previous);
-                if(old.length<=LogLimit && ![old writeToFile:OldPath(path) atomically:YES]) return;
-                bytes=Encode(@[events.lastObject]);
-            }
-            if(bytes.length<=LogLimit) [bytes writeToFile:path atomically:YES];
-        } @finally { Unlock(descriptor); }
-    } } @catch(NSException *exception) { /* Logging must never break the guest. */ }
+    @try {
+        if(!Kind(kind)) return;
+        // Reason: Capture an immutable event snapshot on the caller thread so main-thread UI paths never block on flock or JSON writes.
+        NSMutableDictionary *raw=MakeRawEvent(event, details);
+        NSString *kindCopy=[kind copy];
+        NSString *path=[self pathForKind:kindCopy];
+        if(!path) return;
+        dispatch_async(LogQueue(), ^{
+            @try {
+                int descriptor=Lock(path);if(descriptor<0) return;
+                @try {
+                    ImportLegacy(path,kindCopy,raw[@"timestamp"]);
+                    NSMutableArray *events=CurrentEvents(path);
+                    [events addObject:FinalizeEvent(raw)];
+                    NSData *bytes=Encode(events);
+                    if(bytes.length>LogLimit) {
+                        NSArray *previous=[events subarrayWithRange:NSMakeRange(0,events.count-1)];
+                        NSData *old=Encode(previous);
+                        if(old.length<=LogLimit && ![old writeToFile:OldPath(path) atomically:YES]) return;
+                        bytes=Encode(@[events.lastObject]);
+                    }
+                    if(bytes.length<=LogLimit) [bytes writeToFile:path atomically:YES];
+                } @finally { Unlock(descriptor); }
+            } @catch(NSException *exception) { /* Logging must never break the guest. */ }
+        });
+    } @catch(NSException *exception) { /* Logging must never break the guest. */ }
 }
 + (NSData *)dataForKind:(NSString *)kind {
-    @try { @synchronized(self) {
-        NSString *path=[self pathForKind:kind];if(!path) return Encode(@[]);
-        int descriptor=Lock(path);if(descriptor<0) return Encode(@[]);
+    __block NSData *result=nil;
+    void (^work)(void) = ^{
         @try {
-            ImportLegacy(path,kind);
-            NSMutableArray *events=[NSMutableArray arrayWithArray:ReadEvents(OldPath(path))?:@[]];
-            [events addObjectsFromArray:ReadEvents(path)?:@[]];
-            if([kind isEqualToString:@"runtime"] && [LCOrbitHost isHostUI]) {
-                // Merge read-only measurements recorded by LiveProcess into
-                // LC host export. Never assume a Guest log exists: many Apps
-                // do not load shared tweaks.
-                Class diagnostics=NSClassFromString(@"LCOrbitGuestUIKitDiagnostics");
-                SEL selector=NSSelectorFromString(@"events");
-                if(diagnostics && [diagnostics respondsToSelector:selector]) {
-                    id guestEvents=((id(*)(id,SEL))objc_msgSend)(diagnostics,selector);
-                    if([guestEvents isKindOfClass:NSArray.class])
-                        [events addObjectsFromArray:guestEvents];
+            NSString *path=[self pathForKind:kind];if(!path) { result=Encode(@[]); return; }
+            int descriptor=Lock(path);if(descriptor<0) { result=Encode(@[]); return; }
+            @try {
+                ImportLegacy(path,kind,nil);
+                NSMutableArray *events=[NSMutableArray arrayWithArray:ReadEvents(OldPath(path))?:@[]];
+                [events addObjectsFromArray:ReadEvents(path)?:@[]];
+                if([kind isEqualToString:@"runtime"] && [LCOrbitHost isHostUI]) {
+                    // Merge read-only measurements recorded by LiveProcess into
+                    // LC host export. Never assume a Guest log exists: many Apps
+                    // do not load shared tweaks.
+                    Class diagnostics=NSClassFromString(@"LCOrbitGuestUIKitDiagnostics");
+                    SEL selector=NSSelectorFromString(@"events");
+                    if(diagnostics && [diagnostics respondsToSelector:selector]) {
+                        id guestEvents=((id(*)(id,SEL))objc_msgSend)(diagnostics,selector);
+                        if([guestEvents isKindOfClass:NSArray.class])
+                            [events addObjectsFromArray:guestEvents];
+                    }
+                    // Reason: Keep equal-second timestamps in append order (e.g. legacy-import before new events).
+                    [events sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *left,NSDictionary *right) {
+                        NSString *a=left[@"timestamp"]?:@"";
+                        NSString *b=right[@"timestamp"]?:@"";
+                        return [a compare:b];
+                    }];
                 }
-                [events sortUsingComparator:^NSComparisonResult(NSDictionary *left,NSDictionary *right) {
-                    NSString *a=left[@"timestamp"]?:@"";
-                    NSString *b=right[@"timestamp"]?:@"";
-                    return [a compare:b];
-                }];
-            }
-            return Encode(events)?:Encode(@[]);
-        } @finally { Unlock(descriptor); }
-    } } @catch(NSException *exception) { return Encode(@[]); }
+                result=Encode(events)?:Encode(@[]);
+            } @finally { Unlock(descriptor); }
+        } @catch(NSException *exception) { result=Encode(@[]); }
+    };
+    dispatch_queue_t queue=LogQueue();
+    if(dispatch_get_specific(&LogQueueKey)) work();
+    else dispatch_sync(queue, work);
+    return result?:Encode(@[]);
 }
 + (void)clearKind:(NSString *)kind {
-    @try { @synchronized(self) {
-        NSString *path=[self pathForKind:kind];if(!path) return;
-        int descriptor=Lock(path);if(descriptor<0) return;
+    void (^work)(void) = ^{
         @try {
-            if([Encode(@[]) writeToFile:path atomically:YES]) {
-                [NSData.data writeToFile:[path stringByAppendingString:@".migrated"] atomically:YES];
-                [NSFileManager.defaultManager removeItemAtPath:OldPath(path) error:nil];
-                [NSFileManager.defaultManager removeItemAtPath:[path.stringByDeletingPathExtension stringByAppendingString:@".corrupt.json"] error:nil];
-            }
-        } @finally { Unlock(descriptor); }
-    } } @catch(NSException *exception) { }
+            NSString *path=[self pathForKind:kind];if(!path) return;
+            int descriptor=Lock(path);if(descriptor<0) return;
+            @try {
+                if([Encode(@[]) writeToFile:path atomically:YES]) {
+                    [NSData.data writeToFile:[path stringByAppendingString:@".migrated"] atomically:YES];
+                    [NSFileManager.defaultManager removeItemAtPath:OldPath(path) error:nil];
+                    [NSFileManager.defaultManager removeItemAtPath:[path.stringByDeletingPathExtension stringByAppendingString:@".corrupt.json"] error:nil];
+                }
+            } @finally { Unlock(descriptor); }
+        } @catch(NSException *exception) { }
+    };
+    dispatch_queue_t queue=LogQueue();
+    if(dispatch_get_specific(&LogQueueKey)) work();
+    else dispatch_sync(queue, work);
 }
 @end

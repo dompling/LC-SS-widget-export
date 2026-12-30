@@ -20,6 +20,13 @@ typedef NS_ENUM(NSInteger, LCOrbitPetPlacement) {
 + (CGFloat)preferredCapSideForCurrentPetSize;
 - (void)reloadFromRuntime;
 @property(nonatomic,readonly) LCOrbitPetPosition position;
+@property(nonatomic,readonly) CGRect petHitRect;
+@property(nonatomic,readonly) BOOL usesThemeMotion;
+@property(nonatomic,assign) BOOL menuPresented;
+- (void)syncMotion;
+- (void)handlePetPan:(UIPanGestureRecognizer *)gesture;
+- (void)setPeekHeld:(BOOL)held;
+- (BOOL)activatePetAtPoint:(CGPoint)point;
 @end
 
 NS_ASSUME_NONNULL_END

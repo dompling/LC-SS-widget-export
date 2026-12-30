@@ -143,6 +143,79 @@ static void IPost(void) {
     [self begin:LCOrbitUpdateEngine.updates.allValues];
 }
 
++ (BOOL)isUpdatingBundle:(NSString *)bundleID {
+    return [self progressForBundle:bundleID].showsMask;
+}
+
++ (BOOL)cancelBundle:(NSString *)bundleID {
+    if (!bundleID.length || !gQueue) return NO;
+    LCOrbitUpdateProgress *meter = [self progressForBundle:bundleID];
+    if (!meter.showsMask) return NO;
+    // 已进入签名 / 安装阶段：不强制中断，避免损坏应用。
+    if (meter.stage == LCOrbitUpdateInstalling || gTicket != nil) return NO;
+    BOOL isCurrent = [gQueue.current[@"bundleId"] isEqual:bundleID];
+    if (isCurrent) {
+        // 让正在进行的下载回调、ipaInfoAtPath 回跳和 handOff 全部失效。
+        ++gGeneration;
+        [gDownload cancel];
+        gDownload = nil;
+    }
+    if (![gQueue cancelBundle:bundleID]) return NO;
+    if (isCurrent) {
+        LCOrbitUpdateQueue *queue = gQueue;
+        if (queue.current) dispatch_async(dispatch_get_main_queue(), ^{
+            if (gQueue == queue) [self startNext];
+        });
+        else gQueue = nil;
+    }
+    [LCOrbitLog appendEvent:@"install-cancelled" details:bundleID kind:@"runtime"];
+    IPost();
+    return YES;
+}
+
++ (BOOL)blocksLaunchForBundle:(NSString *)bundleID error:(NSError **)error {
+    if (!bundleID.length) return NO;
+    LCOrbitUpdateProgress *meter = [self progressForBundle:bundleID];
+    if (!meter.showsMask) return NO;
+    if (meter.stage == LCOrbitUpdateInstalling) {
+        if (error) *error = [NSError errorWithDomain:@"LCOrbitUpdateInstall" code:1
+            userInfo:@{NSLocalizedDescriptionKey: @"应用正在更新安装，暂时无法打开。"}];
+        return YES;
+    }
+    // 等待中 / 下载中：取消该 App 的更新，同样不允许打开。
+    [self cancelBundle:bundleID];
+    if (error) *error = [NSError errorWithDomain:@"LCOrbitUpdateInstall" code:2
+        userInfo:@{NSLocalizedDescriptionKey: @"该应用正在更新，已取消更新，请稍后再打开。"}];
+    return YES;
+}
+
++ (NSString *)bundleIDForRelativePath:(NSString *)relativePath {
+    if (!relativePath.length) return nil;
+    NSString *name = relativePath.lastPathComponent;
+    for (NSDictionary *app in LCOrbitUpdateEngine.installedApps) {
+        NSString *folder = app[@"folder"];
+        if (![folder isKindOfClass:NSString.class]) continue;
+        if ([folder.lastPathComponent isEqual:name]) return app[@"bundleId"];
+    }
+    return nil;
+}
+
++ (BOOL)blocksLaunchForGuest:(NSDictionary *)guest error:(NSError **)error {
+    if (![guest isKindOfClass:NSDictionary.class]) return NO;
+    NSString *bundle = guest[@"bundle"];
+    if (![bundle isKindOfClass:NSString.class] || !bundle.length) {
+        NSString *folder = guest[@"folder"];
+        if ([folder isKindOfClass:NSString.class]) {
+            for (NSDictionary *app in LCOrbitUpdateEngine.installedApps) {
+                if ([app[@"folder"] isKindOfClass:NSString.class] &&
+                    [app[@"folder"] isEqualToString:folder]) { bundle = app[@"bundleId"]; break; }
+            }
+        }
+    }
+    if (!bundle.length) bundle = [self bundleIDForRelativePath:guest[@"path"]];
+    return [self blocksLaunchForBundle:bundle error:error];
+}
+
 + (void)installBundle:(NSString *)bundleID presenter:(UIViewController *)presenter {
     if (!bundleID.length) return;
     NSDictionary *update = LCOrbitUpdateEngine.updates[bundleID];
@@ -155,6 +228,9 @@ static void IPost(void) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center postNotificationName:@"InstallAppNotification" object:@{@"url":ticket[@"file"]}];
     if (ticket != gTicket) return;
+    __block BOOL checkingPlist = NO;
+    __block NSTimeInterval nextPlistCheck = 0;
+    __block NSTimeInterval plistBackoff = 0.25;
     officialPoll = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         if (ticket != gTicket) { [timer invalidate]; return; }
         if (HostInstalling(appsBar)) {
@@ -168,14 +244,27 @@ static void IPost(void) {
             else if (!ticket[@"signing"] && -start.timeIntervalSinceNow > 15) [self stop:@"official-not-accepted"];
             return;
         }
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (checkingPlist || now < nextPlistCheck) return;
+        checkingPlist = YES;
         NSString *path = [ticket[@"target"] stringByAppendingPathComponent:@"LCAppInfo.plist"];
-        NSDate *stamp = [NSDictionary dictionaryWithContentsOfFile:path][@"installationDate"];
-        // LC writes installationDate into a plist, which stores whole seconds;
-        // our start has sub-second precision. Allow 1s so a same-second stamp
-        // is not mistaken for a stale one and skipped forever.
-        if (![stamp isKindOfClass:NSDate.class] || [stamp timeIntervalSinceDate:start] < -1.0) return;
-        ticket[@"status"] = @"installed";
-        [center postNotificationName:@"LCOrbit.InstallResult" object:ticket];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSDate *stamp = [NSDictionary dictionaryWithContentsOfFile:path][@"installationDate"];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                checkingPlist = NO;
+                if (ticket != gTicket) return;
+                // LC writes installationDate into a plist, which stores whole seconds;
+                // our start has sub-second precision. Allow 1s so a same-second stamp
+                // is not mistaken for a stale one and skipped forever.
+                if (![stamp isKindOfClass:NSDate.class] || [stamp timeIntervalSinceDate:start] < -1.0) {
+                    nextPlistCheck = NSProcessInfo.processInfo.systemUptime + plistBackoff;
+                    plistBackoff = MIN(1.0, plistBackoff * 2.0);
+                    return;
+                }
+                ticket[@"status"] = @"installed";
+                [center postNotificationName:@"LCOrbit.InstallResult" object:ticket];
+            });
+        });
     }];
 }
 

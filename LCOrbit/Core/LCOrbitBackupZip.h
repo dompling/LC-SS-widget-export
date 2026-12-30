@@ -18,6 +18,7 @@
 @end
 
 @interface LCOrbitBackupZipReader : NSObject
+@property(nonatomic,copy) void (^readProgress)(unsigned long long bytes);
 @property NSString *path; @property NSArray<LCOrbitBackupZipEntry *> *entries;
 + (instancetype)readerWithPath:(NSString*)path;
 - (LCOrbitBackupZipEntry*)entryNamed:(NSString*)name;

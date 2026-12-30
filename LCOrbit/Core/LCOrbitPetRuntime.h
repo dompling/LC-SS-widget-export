@@ -32,12 +32,21 @@ typedef NS_ENUM(NSInteger, LCOrbitPetAlertTint) {
 @interface LCOrbitPetClip : NSObject
 @property(nonatomic,readonly) NSUInteger frameCount;
 @property(nonatomic,readonly) double totalDurationMs;
++ (nullable instancetype)cachedClipForPet:(LCOrbitInstalledPet *)pet
+                               assetToken:(NSString *)assetToken
+                             maxPixelSize:(CGFloat)maxPixelSize;
 + (nullable instancetype)clipForPet:(LCOrbitInstalledPet *)pet
                          assetToken:(NSString *)assetToken
                        maxPixelSize:(CGFloat)maxPixelSize;
++ (void)loadClipForPet:(LCOrbitInstalledPet *)pet
+            assetToken:(NSString *)assetToken
+          maxPixelSize:(CGFloat)maxPixelSize
+            completion:(void (^)(LCOrbitPetClip * _Nullable clip))completion;
 - (NSUInteger)frameIndexAtElapsedMs:(double)elapsedMs
                                loop:(BOOL)loop
                    didFinishOneShot:(BOOL * _Nullable)outFinished;
+- (nullable CGImageRef)copyCachedFrameAtIndex:(NSUInteger)index CF_RETURNS_RETAINED;
+- (void)prefetchFrameAtIndex:(NSUInteger)index completion:(nullable void (^)(NSUInteger index))completion;
 - (nullable CGImageRef)copyFrameAtIndex:(NSUInteger)index CF_RETURNS_RETAINED;
 @end
 

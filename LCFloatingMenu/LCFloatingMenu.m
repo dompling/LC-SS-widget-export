@@ -162,6 +162,18 @@ static UIColor *RGBA(CGFloat r,CGFloat g,CGFloat b,CGFloat a) {
     if(value) next[key]=value;else [next removeObjectForKey:key];
     self.values=next;
 }
+- (void)setObjectsFromDictionary:(NSDictionary<NSString *,id> *)objects {
+    [super setObjectsFromDictionary:objects];
+    if([LCOrbitStorage lastError] || !objects.count) return;
+    NSMutableDictionary *next=[self.values mutableCopy] ?: [NSMutableDictionary dictionary];
+    for(NSString *key in objects) {
+        if(![key hasPrefix:@"LCFloatingMenu."] || [key isEqualToString:@"LCFloatingMenu.previousMultitaskMode"]) continue;
+        id value=objects[key];
+        if(value && value!=NSNull.null) next[key]=value;
+        else [next removeObjectForKey:key];
+    }
+    self.values=next;
+}
 - (id)objectForKey:(NSString *)key {
     if(![key hasPrefix:@"LCFloatingMenu."] || [key isEqualToString:@"LCFloatingMenu.previousMultitaskMode"])
         return [super objectForKey:key];
@@ -252,28 +264,79 @@ static NSString *StringPref(NSString *key,NSString *def) {
     id v=FMStaged[Pref(key)] ?: [HostDefaults() objectForKey:Pref(key)];
     return [v isKindOfClass:NSString.class]?v:def;
 }
+// Cache hot global-hook booleans in memory so UIWindow.layoutSubviews and
+// orientation/idleTimer swizzles never touch LCOrbitStorage on every call.
+static BOOL FMCachedGlobalHookPrefsLoaded=NO;
+static BOOL FMCachedUnlockOrientation=YES;
+static BOOL FMCachedLockBanRightLandscape=YES;
+static BOOL FMCachedKeepScreenAwake=NO;
+static void FMRefreshGlobalHookPrefCache(void) {
+    FMCachedUnlockOrientation=BoolPref(@"unlockOrientation",YES);
+    FMCachedLockBanRightLandscape=BoolPref(@"lockBanRightLandscape",YES);
+    FMCachedKeepScreenAwake=BoolPref(@"keepScreenAwake",NO);
+    FMCachedGlobalHookPrefsLoaded=YES;
+}
+static inline BOOL FMUnlockOrientationCached(void) {
+    if(!FMCachedGlobalHookPrefsLoaded) FMRefreshGlobalHookPrefCache();
+    return FMCachedUnlockOrientation;
+}
+static inline BOOL FMLockBanRightLandscapeCached(void) {
+    if(!FMCachedGlobalHookPrefsLoaded) FMRefreshGlobalHookPrefCache();
+    return FMCachedLockBanRightLandscape;
+}
+static inline BOOL FMKeepScreenAwakeCached(void) {
+    if(!FMCachedGlobalHookPrefsLoaded) FMRefreshGlobalHookPrefCache();
+    return FMCachedKeepScreenAwake;
+}
+static void FMUpdateGlobalHookPrefCacheForKey(NSString *key,id value) {
+    NSString *name=[key hasPrefix:@"LCFloatingMenu."]?[key substringFromIndex:15]:key;
+    if([name isEqualToString:@"unlockOrientation"]) FMCachedUnlockOrientation=value?[value boolValue]:YES;
+    else if([name isEqualToString:@"lockBanRightLandscape"]) FMCachedLockBanRightLandscape=value?[value boolValue]:YES;
+    else if([name isEqualToString:@"keepScreenAwake"]) FMCachedKeepScreenAwake=value?[value boolValue]:NO;
+}
 static void SetPref(NSString *key,id value) {
     [HostDefaults() setObject:value forKey:Pref(key)];
     NSError *error=[LCOrbitStorage lastError];
-    if(error) [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbitConfigurationWriteFailed"
-        object:nil userInfo:@{@"error":error}];
+    if(error) {
+        [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbitConfigurationWriteFailed"
+            object:nil userInfo:@{@"error":error}];
+        return;
+    }
+    FMUpdateGlobalHookPrefCacheForKey(key,value);
+}
+static void FMSetPrefs(NSDictionary<NSString *,id> *pairs) {
+    if(!pairs.count) return;
+    NSMutableDictionary<NSString *,id> *prefixed=[NSMutableDictionary dictionaryWithCapacity:pairs.count];
+    for(NSString *key in pairs) prefixed[Pref(key)]=pairs[key];
+    [HostDefaults() setObjectsFromDictionary:prefixed];
+    NSError *error=[LCOrbitStorage lastError];
+    if(error) {
+        [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbitConfigurationWriteFailed"
+            object:nil userInfo:@{@"error":error}];
+        return;
+    }
+    for(NSString *key in pairs) FMUpdateGlobalHookPrefCacheForKey(key,pairs[key]==NSNull.null?nil:pairs[key]);
 }
 static void FMStagePreference(NSString *key,id value) {
     if(!key.length) return;
     if(!FMStaged) FMStaged=[NSMutableDictionary dictionary];
     FMStaged[Pref(key)]=value;
     FMStagedRev++;
+    FMUpdateGlobalHookPrefCacheForKey(key,value);
 }
 static BOOL FMHasStagedPreferences(void) { return FMStaged.count>0; }
 static void FMCommitStagedPreferences(void) {
     if(!FMStaged.count) return;
     NSDictionary *pending=[FMStaged copy];
     [FMStaged removeAllObjects];
-    for(NSString *key in pending) [HostDefaults() setObject:pending[key] forKey:key];
+    [HostDefaults() setObjectsFromDictionary:pending];
     FMStagedRev++;
     NSError *error=[LCOrbitStorage lastError];
     if(error) [NSNotificationCenter.defaultCenter postNotificationName:@"LCOrbitConfigurationWriteFailed"
         object:nil userInfo:@{@"error":error}];
+    else {
+        for(NSString *key in pending) FMUpdateGlobalHookPrefCacheForKey(key,pending[key]==NSNull.null?nil:pending[key]);
+    }
 }
 static NSString *AppPref(void) {return [NSString stringWithFormat:@"appEnabled.%@", GuestID()];}
 // Recency is independent of manual menu order and favorites. Store scoped
@@ -1322,7 +1385,7 @@ static void FMSwizzle(Class cls, SEL orig, SEL swiz) {
 }
 
 static BOOL FMShouldEnforceScreenAwake(void) {
-    if(!BoolPref(@"keepScreenAwake", NO)) return NO;
+    if(!FMKeepScreenAwakeCached()) return NO;
     if(UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return NO;
     if(@available(iOS 13.0, *)) {
         for(UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -1353,10 +1416,10 @@ static BOOL FMShouldEnforceScreenAwake(void) {
 static void FMEnsureWindowOrientationLayout(void);
 
 static UIInterfaceOrientationMask FMCurrentSupportedOrientations(UIViewController *vc) {
-    if(!BoolPref(@"unlockOrientation", YES)) {
+    if(!FMUnlockOrientationCached()) {
         return UIInterfaceOrientationMaskPortrait;
     }
-    if(BoolPref(@"lockBanRightLandscape", YES)) {
+    if(FMLockBanRightLandscapeCached()) {
         // 默认锁定禁止右横屏（仅左横屏与竖屏）
         return (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscapeRight);
     }
@@ -1385,12 +1448,12 @@ static UIInterfaceOrientationMask FMCurrentSupportedOrientations(UIViewControlle
     return FMCurrentSupportedOrientations(self);
 }
 - (UIInterfaceOrientation)fm_preferredInterfaceOrientationForPresentation {
-    if(BoolPref(@"unlockOrientation", YES)) {
+    if(FMUnlockOrientationCached()) {
         UIDeviceOrientation dev = UIDevice.currentDevice.orientation;
         if(dev == UIDeviceOrientationLandscapeLeft) {
             return UIInterfaceOrientationLandscapeRight;
         }
-        if(!BoolPref(@"lockBanRightLandscape", YES) && dev == UIDeviceOrientationLandscapeRight) {
+        if(!FMLockBanRightLandscapeCached() && dev == UIDeviceOrientationLandscapeRight) {
             return UIInterfaceOrientationLandscapeLeft;
         }
         return UIInterfaceOrientationPortrait;
@@ -1398,17 +1461,17 @@ static UIInterfaceOrientationMask FMCurrentSupportedOrientations(UIViewControlle
     return [self fm_preferredInterfaceOrientationForPresentation];
 }
 - (BOOL)fm_shouldAutorotate {
-    if(BoolPref(@"unlockOrientation", YES)) {
+    if(FMUnlockOrientationCached()) {
         return YES;
     }
     return [self fm_shouldAutorotate];
 }
 - (BOOL)fm_shouldAutorotateToInterfaceOrientation:(NSInteger)orientation {
-    if(BoolPref(@"unlockOrientation", YES)) {
+    if(FMUnlockOrientationCached()) {
         if(orientation == UIInterfaceOrientationPortrait || orientation == UIInterfaceOrientationLandscapeRight) {
             return YES;
         }
-        if(!BoolPref(@"lockBanRightLandscape", YES) && orientation == UIInterfaceOrientationLandscapeLeft) {
+        if(!FMLockBanRightLandscapeCached() && orientation == UIInterfaceOrientationLandscapeLeft) {
             return YES;
         }
         return NO;
@@ -1417,7 +1480,7 @@ static UIInterfaceOrientationMask FMCurrentSupportedOrientations(UIViewControlle
 }
 - (void)fm_viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [self fm_viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
-    if(BoolPref(@"unlockOrientation", YES)) {
+    if(FMUnlockOrientationCached()) {
         if(coordinator) {
             [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
                 FMEnsureWindowOrientationLayout();
@@ -1432,7 +1495,7 @@ static UIInterfaceOrientationMask FMCurrentSupportedOrientations(UIViewControlle
 @end
 
 static UIInterfaceOrientationMask FMHooked_appDelegate_supportedInterfaceOrientations(id self, SEL _cmd, UIApplication *application, UIWindow *window) {
-    if(BoolPref(@"unlockOrientation", YES)) {
+    if(FMUnlockOrientationCached()) {
         return FMCurrentSupportedOrientations(nil);
     }
     SEL origSel = NSSelectorFromString(@"fm_orig_supportedInterfaceOrientationsForWindow:");
@@ -1472,7 +1535,7 @@ static void FMHookAppDelegate(id<UIApplicationDelegate> delegate) {
     [self fm_setDelegate:delegate];
 }
 - (UIInterfaceOrientationMask)fm_supportedInterfaceOrientationsForWindow:(UIWindow *)window {
-    if(BoolPref(@"unlockOrientation", YES)) {
+    if(FMUnlockOrientationCached()) {
         return FMCurrentSupportedOrientations(nil);
     }
     return [self fm_supportedInterfaceOrientationsForWindow:window];
@@ -1480,7 +1543,7 @@ static void FMHookAppDelegate(id<UIApplicationDelegate> delegate) {
 @end
 
 static void FMEnsureWindowOrientationLayout(void) {
-    if(!BoolPref(@"unlockOrientation", YES)) return;
+    if(!FMUnlockOrientationCached()) return;
     static BOOL isEnsuring = NO;
     if(isEnsuring) return;
     isEnsuring = YES;
@@ -1493,7 +1556,7 @@ static void FMEnsureWindowOrientationLayout(void) {
         CGFloat portraitH = MAX(screenSize.width, screenSize.height);
         
         BOOL isLandscape = NO;
-        BOOL allowRightLandscape = !BoolPref(@"lockBanRightLandscape", YES);
+        BOOL allowRightLandscape = !FMLockBanRightLandscapeCached();
         if(@available(iOS 13.0, *)) {
             for(UIScene *s in UIApplication.sharedApplication.connectedScenes) {
                 if([s isKindOfClass:UIWindowScene.class] && s.activationState == UISceneActivationStateForegroundActive) {
@@ -1564,17 +1627,19 @@ static void FMEnsureWindowOrientationLayout(void) {
 @end
 
 @implementation UIWindow (FMOrientationLayout)
+static char FMLastWindowLayoutStateKey;
 - (void)fm_layoutSubviews {
     [self fm_layoutSubviews];
-    if(!BoolPref(@"unlockOrientation", YES) || self.windowLevel >= UIWindowLevelAlert) return;
+    if(!FMUnlockOrientationCached() || self.windowLevel >= UIWindowLevelAlert) return;
     if([self isKindOfClass:NSClassFromString(@"LCOrbitOverlayWindow")]) return;
     
+    UIInterfaceOrientation orient = UIInterfaceOrientationUnknown;
     BOOL isLandscape = NO;
-    BOOL allowRightLandscape = !BoolPref(@"lockBanRightLandscape", YES);
+    BOOL allowRightLandscape = !FMLockBanRightLandscapeCached();
     if(@available(iOS 13.0, *)) {
         UIWindowScene *scene = self.windowScene;
         if(scene) {
-            UIInterfaceOrientation orient = scene.interfaceOrientation;
+            orient = scene.interfaceOrientation;
             if(orient == UIInterfaceOrientationLandscapeRight || (allowRightLandscape && orient == UIInterfaceOrientationLandscapeLeft)) {
                 isLandscape = YES;
             }
@@ -1584,10 +1649,21 @@ static void FMEnsureWindowOrientationLayout(void) {
         UIDeviceOrientation dev = UIDevice.currentDevice.orientation;
         if(dev == UIDeviceOrientationLandscapeLeft || (allowRightLandscape && dev == UIDeviceOrientationLandscapeRight)) {
             isLandscape = YES;
+            orient = (dev == UIDeviceOrientationLandscapeLeft) ? UIInterfaceOrientationLandscapeRight : UIInterfaceOrientationLandscapeLeft;
         }
     }
     if(!isLandscape) return; // 竖屏下完全不触发重排
-    
+
+    CGSize sz = self.bounds.size;
+    typedef struct { CGFloat w, h; NSInteger o; } FMLayoutState;
+    NSValue *prevVal = objc_getAssociatedObject(self, &FMLastWindowLayoutStateKey);
+    FMLayoutState prev = {0, 0, -1};
+    if(prevVal) [prevVal getValue:&prev];
+    if(fabs(prev.w - sz.width) <= 0.5 && fabs(prev.h - sz.height) <= 0.5 && prev.o == (NSInteger)orient) {
+        return;
+    }
+    FMLayoutState cur = {sz.width, sz.height, (NSInteger)orient};
+    objc_setAssociatedObject(self, &FMLastWindowLayoutStateKey, [NSValue valueWithBytes:&cur objCType:@encode(FMLayoutState)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     FMEnsureWindowOrientationLayout();
 }
 @end
@@ -1754,10 +1830,12 @@ static UIImage *FMGuestIconSized(NSDictionary *app, CGFloat pixels) {
 }
 
 @interface FMHitButton : UIButton
+@property(nonatomic,weak) LCOrbitPetBeadView *pet;
 @property(nonatomic,assign) BOOL docksLeft;
 @end
 @implementation FMHitButton
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event {
+    if(self.pet && !CGRectIsEmpty(self.pet.petHitRect)) return CGRectContainsPoint(self.pet.petHitRect,p);
     // The bead is flush against a screen edge: symmetric insets waste half
     // the extra width offscreen. Keep >=44pt on the *inside* of that edge.
     CGFloat width=MAX(44.,CGRectGetWidth(self.bounds));
@@ -2075,6 +2153,7 @@ static void FMPopItems(NSArray<NSDictionary *> *items,NSArray<UIView *> *divider
 @property(nonatomic,weak) UIView *orbUpdateLine;
 @property(nonatomic,assign) BOOL orbUpdateAvailable;
 @property(nonatomic,weak) LCOrbitPetBeadView *beadPet;
+@property(nonatomic,weak) UIWindow *petOverviewWindow;
 @property(nonatomic,weak) LCOrbitPetBeadView *drawerPet;
 @property(nonatomic,assign) BOOL orbUpdateChecking;
 @property(nonatomic,strong) NSTimer *orbUpdateTimer;
@@ -2158,8 +2237,11 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
     CGFloat _panMaxInwardDist;
     CGFloat _panMaxVerticalDist;
     BOOL _panIsRepositioning;
+    BOOL _panRepositionStyled;
     BOOL _panIsInwardPull;
     BOOL _isPanning;
+    NSTimeInterval _lastWakeAt;
+    NSUInteger _petHoldGeneration;
     NSDictionary *_panPreferences;
     __weak UIButton *_panOrb;
     CADisplayLink *_dropletPullLink;
@@ -2201,7 +2283,11 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
 + (instancetype)shared {
     static FMManager *m;
     static dispatch_once_t once;
-    dispatch_once(&once,^{m=[FMManager new];});
+    dispatch_once(&once,^{
+        m=[FMManager new];
+        for(NSString *name in @[UIWindowDidBecomeVisibleNotification,UIWindowDidBecomeHiddenNotification])
+            [NSNotificationCenter.defaultCenter addObserver:m selector:@selector(petOverviewChanged:) name:name object:nil];
+    });
     return m;
 }
 - (UIWindowScene *)foregroundScene {
@@ -2278,6 +2364,7 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
     if(!FMScreenAwakeActiveObserver) {
         __weak typeof(self) weakSelf=self;
         FMScreenAwakeActiveObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification * _Nonnull note) {
+            FMRefreshGlobalHookPrefCache();
             [weakSelf syncScreenAwakeState];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.25*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
                 [weakSelf syncScreenAwakeState];
@@ -2313,10 +2400,10 @@ static UIImage *FMLogoBadgeImage(CGFloat diameter) {
             if(!FMHostUI() || !LCOrbitModulesEnabled() || !BoolPref(@"autoCheckUpdate",YES) ||
                [LCOrbitUpdateEngine autoCheckIntervalHours]<=0) return;
             // 进后台：申请一小段执行窗口跑一次轻量检测
-            // （只查已安装源与已绑定 GitHub 仓库；失败整轮丢弃，不动旧红点）。
             __block UIBackgroundTaskIdentifier task=UIBackgroundTaskInvalid;
             task=[UIApplication.sharedApplication beginBackgroundTaskWithName:@"LCOrbitUpdateLight"
                 expirationHandler:^{
+                FMLog(@"update-background-expired",nil);
                 if(task!=UIBackgroundTaskInvalid) {
                     [UIApplication.sharedApplication endBackgroundTask:task];
                     task=UIBackgroundTaskInvalid;
@@ -2394,6 +2481,10 @@ static CGFloat FMPetCenterX(UIView *host, LCOrbitPetPosition position, BOOL onLe
 }
 
 static void FMConnectPetMotion(LCOrbitPetBeadView *pet,UIView *body) {
+    if(pet.usesThemeMotion) {
+        pet.autoresizingMask=UIViewAutoresizingNone;
+        return;
+    }
     __weak UIView *weakBody=body;
     __weak LCOrbitPetBeadView *weakPet=pet;
     pet.onDockStateChanged=^(LCOrbitPetPosition position,CGFloat alpha,BOOL cancelledPeek) {
@@ -2664,7 +2755,7 @@ static NSInteger FMUpdateIntervalHours(void) {
         self.orbUpdateTimer=nil;
         return;
     }
-    NSTimeInterval interval=(NSTimeInterval)FMUpdateIntervalHours()*3600;
+    NSTimeInterval interval=MIN(FMUpdateRetryInterval,(NSTimeInterval)FMUpdateIntervalHours()*3600);
     if(self.orbUpdateTimer && fabs(self.orbUpdateTimer.timeInterval-interval)<1) return;
     [self.orbUpdateTimer invalidate];
     self.orbUpdateTimer=nil;
@@ -2682,8 +2773,10 @@ static NSInteger FMUpdateIntervalHours(void) {
         }
         return;
     }
-    if(self.orbUpdateChecking || !self.window || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)
-        return;
+    if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
+    if(FMHostUI() && FMUpdateIntervalHours()>0)
+        [LCOrbitUpdateEngine checkIfDueWithTrigger:@"foreground" progress:nil completion:nil];
+    if(self.orbUpdateChecking || !self.window) return;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSString *saved=[defaults stringForKey:FMUpdateCacheVersion];
     BOOL wasAvailable=FMVersionCompare(saved?:@"",FM_MENU_VERSION)==NSOrderedDescending;
@@ -2694,7 +2787,6 @@ static NSInteger FMUpdateIntervalHours(void) {
     // 自动检测间隔跟设置页「检测间隔」同一个键（小时，0=手动）。
     NSInteger intervalHours=FMUpdateIntervalHours();
     if(intervalHours<=0) return;
-    if(FMHostUI()) [LCOrbitUpdateEngine checkIfDueWithTrigger:@"auto" progress:nil completion:nil];
     NSTimeInterval interval=(NSTimeInterval)intervalHours*3600;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
     NSTimeInterval last=[defaults doubleForKey:FMUpdateCacheTime];
@@ -2722,16 +2814,21 @@ static NSInteger FMUpdateIntervalHours(void) {
 
 - (void)scheduleOrbFade {
     [self.orbFadeTimer invalidate];
-    // 宠物形态的透明度/靠边隐藏由宠物状态机负责，不套用微珠的自动淡化。
-    if(LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) return;
-    BOOL redEnabled=BoolPref(@"autoCheckUpdate",YES) && BoolPref(@"redBreathingLight",YES);
-    BOOL redPulse=redEnabled && self.orbUpdateAvailable;
-    if(!BoolPref(@"idleFade",YES) || redPulse) return;
-    if(self.isOpen || !self.orb) return;
-    __weak typeof(self) weakSelf=self;
-    self.orbFadeTimer=[NSTimer scheduledTimerWithTimeInterval:FMOrbStyleValue(@"fadeDelay") repeats:NO block:^(NSTimer * _Nonnull timer) {
-        [weakSelf fadeOrb];
-    }];
+    FMBeginPreferenceSnapshot();
+    @try {
+        // 宠物形态的透明度/靠边隐藏由宠物状态机负责，不套用微珠的自动淡化。
+        if(LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) return;
+        BOOL redEnabled=BoolPref(@"autoCheckUpdate",YES) && BoolPref(@"redBreathingLight",YES);
+        BOOL redPulse=redEnabled && self.orbUpdateAvailable;
+        if(!BoolPref(@"idleFade",YES) || redPulse) return;
+        if(self.isOpen || !self.orb) return;
+        __weak typeof(self) weakSelf=self;
+        self.orbFadeTimer=[NSTimer scheduledTimerWithTimeInterval:FMOrbStyleValue(@"fadeDelay") repeats:NO block:^(NSTimer * _Nonnull timer) {
+            [weakSelf fadeOrb];
+        }];
+    } @finally {
+        FMEndPreferenceSnapshot();
+    }
 }
 - (void)cancelOrbFade {
     [self.orbFadeTimer invalidate];
@@ -2753,24 +2850,54 @@ static NSInteger FMUpdateIntervalHours(void) {
     } completion:nil];
 }
 - (void)wakeOrb {
-    if(!self.orb || self.isOpen || _morphActive) return;
-    [self cancelOrbFade];
+    if(!self.orb || self.isOpen || _morphActive || self.beadPet) return;
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
     BOOL wasFaded = self.orbFaded || self.orb.alpha < (self.orbNormalAlpha?:0.72) - 0.05;
-    if(wasFaded) {
-        self.orbFaded=NO;
-        [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseInOut|UIViewAnimationOptionAllowUserInteraction animations:^{
-            self.orb.alpha=self.orbNormalAlpha?:0.72;
-        } completion:nil];
-        [self applyOrbUpdateIndicator];
-    }
-    if(BoolPref(@"idleFade",YES)) {
-        [self scheduleOrbFade];
+    if(!wasFaded && now-_lastWakeAt<0.35 && now>=_lastWakeAt) return;
+    _lastWakeAt=now;
+    FMBeginPreferenceSnapshot();
+    @try {
+        [self cancelOrbFade];
+        if(wasFaded) {
+            self.orbFaded=NO;
+            [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseInOut|UIViewAnimationOptionAllowUserInteraction animations:^{
+                self.orb.alpha=self.orbNormalAlpha?:0.72;
+            } completion:nil];
+            [self applyOrbUpdateIndicator];
+        }
+        if(BoolPref(@"idleFade",YES)) {
+            [self scheduleOrbFade];
+        }
+    } @finally {
+        FMEndPreferenceSnapshot();
     }
 }
 
+- (void)petOverviewChanged:(NSNotification *)notification {
+    UIWindow *overview=notification.object;
+    if(![overview.accessibilityIdentifier isEqual:@"orbit.task.overview"] ||
+       overview.windowScene!=self.window.windowScene) return;
+    if([notification.name isEqual:UIWindowDidBecomeVisibleNotification]) self.petOverviewWindow=overview;
+    else if(self.petOverviewWindow==overview) self.petOverviewWindow=nil;
+    [self syncPetMenu];
+}
+- (void)syncPetMenu {
+    if(!self.beadPet) return;
+    BOOL presented=self.isOpen || self.petOverviewWindow!=nil;
+    self.orb.userInteractionEnabled=!presented;
+    self.orb.accessibilityElementsHidden=presented;
+    self.beadPet.menuPresented=presented;
+}
 - (void)drawOrb {
     if(_isPanning || _morphActive) return;
     [self cancelOrbFade];
+    if(self.beadPet && self.orb && self.orb.superview==self.overlayView &&
+       LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) {
+        self.beadPet.onLeft=self.left;
+        [self syncPetMenu];
+        [self applyOrbUpdateIndicator];
+        return;
+    }
     for(UIView *sub in [self.overlayView.subviews copy]) {
         if([sub isKindOfClass:[FMHitButton class]] || sub.tag==9200 || sub==self.orb) {
             [sub removeFromSuperview];
@@ -2796,9 +2923,9 @@ static NSInteger FMUpdateIntervalHours(void) {
         pet.onLeft=self.left;
         pet.selfUpdateAvailable=self.orbUpdateAvailable;
         FMConnectPetMotion(pet,button);
+        button.pet=pet;
         [button addSubview:pet];
         self.beadPet=pet;
-        self.beadPet.hidden=self.isOpen;
         self.orbUpdateLine=nil;
     } else {
     button.layer.shadowColor=FMAccent().CGColor;
@@ -2833,15 +2960,15 @@ static NSInteger FMUpdateIntervalHours(void) {
     // 宠物形态的透明度由宠物自己的「靠边后透明度」状态机控制，外壳不参与淡化。
     self.orbNormalAlpha=petForm?1.0:Clamp(alpha,.25,1);
     self.orbFaded=NO;
-    button.alpha=self.isOpen?0:(redPulse?1:self.orbNormalAlpha);
+    button.alpha=self.isOpen && !petForm?0:(redPulse?1:self.orbNormalAlpha);
     button.userInteractionEnabled=!self.isOpen;
     button.accessibilityElementsHidden=self.isOpen;
     button.accessibilityLabel=petForm?@"LC 桌面宠物":@"LC 悬浮菜单";
-    button.accessibilityHint=@"轻触展开，拖动移动，长按进入菜单设置";
+    button.accessibilityHint=petForm?@"轻触展开菜单，拖动移动，贴边时按住探头，长按进入微珠设置":@"轻触展开，拖动移动，长按进入菜单设置";
     button.accessibilityTraits=UIAccessibilityTraitButton;
     if(!petForm) [button addTarget:self action:@selector(wakeOrb) forControlEvents:UIControlEventTouchDown];
     if(petForm) {
-        [button addTarget:self action:@selector(tapPet:) forControlEvents:UIControlEventTouchUpInside];
+        [button addTarget:self action:@selector(tapPet:event:) forControlEvents:UIControlEventTouchUpInside];
     } else if(BoolPref([@"override." stringByAppendingString:GuestID()],NO) &&
        BoolPref([@"doubleTap." stringByAppendingString:GuestID()],NO)) {
         UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggle)];
@@ -2849,6 +2976,14 @@ static NSInteger FMUpdateIntervalHours(void) {
     } else [button addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
     UILongPressGestureRecognizer *hold=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(hold:)];
     hold.minimumPressDuration=.55;
+    if(petForm) {
+        hold.delegate=self;
+        hold.minimumPressDuration=.22;
+        hold.allowableMovement=12;
+        if(@available(iOS 13.4,*)) {
+            [button addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hoverPet:)]];
+        }
+    }
     [button addGestureRecognizer:hold];
     UIPanGestureRecognizer *pan=[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)];
     pan.delaysTouchesBegan = NO;
@@ -2857,14 +2992,40 @@ static NSInteger FMUpdateIntervalHours(void) {
     [button addGestureRecognizer:pan];
     [self.overlayView addSubview:button];
     self.orb=button;
+    [self syncPetMenu];
     [self applyOrbUpdateIndicator];
 }
-- (void)tapPet:(UIButton *)sender {
-    if(sender!=self.orb || !self.beadPet || self.beadPet.dragging ||
-       self.beadPet.position!=LCOrbitPetPositionVisible) return;
-    [self toggle];
+- (void)tapPet:(UIButton *)sender event:(UIEvent *)event {
+    if(sender!=self.orb || !self.beadPet || self.beadPet.dragging || _morphActive) return;
+    UITouch *touch=[event touchesForView:sender].anyObject;
+    CGPoint point=touch?[touch locationInView:sender]:CGPointMake(CGRectGetMidX(sender.bounds),CGRectGetMidY(sender.bounds));
+    if([self.beadPet activatePetAtPoint:point]) [self toggle];
+}
+- (void)hoverPet:(UIHoverGestureRecognizer *)gesture API_AVAILABLE(ios(13.4)) {
+    if(gesture.view!=self.orb || gesture.state==UIGestureRecognizerStateChanged) return;
+    [self.beadPet setPeekHeld:gesture.state==UIGestureRecognizerStateBegan];
 }
 - (void)hold:(UILongPressGestureRecognizer *)gesture {
+    if(gesture.view==self.orb && self.beadPet.usesThemeMotion) {
+        if(gesture.state==UIGestureRecognizerStateBegan) {
+            if(self.beadPet.position!=LCOrbitPetPositionVisible) [self.beadPet setPeekHeld:YES];
+            NSUInteger generation=++_petHoldGeneration;
+            __weak typeof(self) weakSelf=self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.33*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                __strong typeof(weakSelf) self=weakSelf;
+                if(!self || generation!=self->_petHoldGeneration || gesture.view!=self.orb ||
+                   !self.orb.window || self.beadPet.dragging || self.beadPet.menuPresented ||
+                   (gesture.state!=UIGestureRecognizerStateBegan && gesture.state!=UIGestureRecognizerStateChanged)) return;
+                [self.beadPet setPeekHeld:NO];
+                FMHaptic(UIImpactFeedbackStyleMedium,.55);
+                [self openSettings];
+            });
+        } else if(gesture.state!=UIGestureRecognizerStateChanged) {
+            _petHoldGeneration++;
+            [self.beadPet setPeekHeld:NO];
+        }
+        return;
+    }
     if(gesture.state!=UIGestureRecognizerStateBegan) return;
     FMHaptic(UIImpactFeedbackStyleMedium,.55);
     FMLog(@"settings-gesture",@"orb-long-press");
@@ -3071,8 +3232,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         CGFloat springVel=MIN(MAX(fabs(vel.x)/dist,0),2);
         CGPoint target=CGPointMake(targetX,targetY);
         self.orbY=Clamp((targetY-CGRectGetMinY(w.bounds))/w.bounds.size.height,.1,.9);
-        SetPref(@"onLeft",@(self.left));
-        SetPref(@"orbY",@(self.orbY));
+        FMSetPrefs(@{@"onLeft":@(self.left), @"orbY":@(self.orbY)});
         [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.75
             initialSpringVelocity:springVel
             options:UIViewAnimationOptionCurveEaseOut|UIViewAnimationOptionBeginFromCurrentState
@@ -3083,6 +3243,18 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
 }
 
 - (void)pan:(UIPanGestureRecognizer *)g {
+    if(self.beadPet.usesThemeMotion && g.view==self.orb) {
+        if(g.state==UIGestureRecognizerStateBegan) _petHoldGeneration++;
+        _isPanning=g.state==UIGestureRecognizerStateBegan || g.state==UIGestureRecognizerStateChanged;
+        [self.beadPet handlePetPan:g];
+        if(!_isPanning && self.overlayView.bounds.size.height>0) {
+            self.left=self.beadPet.onLeft;
+            ((FMHitButton *)self.orb).docksLeft=self.left;
+            self.orbY=Clamp((self.orb.center.y-CGRectGetMinY(self.overlayView.bounds))/self.overlayView.bounds.size.height,.1,.9);
+            FMSetPrefs(@{@"onLeft":@(self.left), @"orbY":@(self.orbY)});
+        }
+        return;
+    }
     if(LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead) { [self panPet:g]; return; }
     self.beadPet.dragging=g.state==UIGestureRecognizerStateBegan || g.state==UIGestureRecognizerStateChanged;
     // A gesture uses one configuration copy; raw touch events must not parse
@@ -3124,6 +3296,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         _panMaxInwardDist=0;
         _panMaxVerticalDist=0;
         _panIsRepositioning=NO;
+        _panRepositionStyled=NO;
         _panIsInwardPull=NO;
         [self cancelOrbFade];
         self.orbFaded=NO;
@@ -3157,11 +3330,6 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
         }
         
         if(_panIsRepositioning) {
-            [self stopDropletPull];
-            if(_dropletPanelPrepared) [self removePanel];
-            // A pull that turned into a slide drops the drawer it had started.
-            if(_morphActive) [self abortDrawerMorph];
-            [self.orb viewWithTag:9204].alpha=0;
             // === 换位模式：自由平移，毫秒级跟手 ===
             CGFloat w=self.window.bounds.size.width,h=self.window.bounds.size.height;
             BOOL petForm=LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetInBead;
@@ -3173,26 +3341,34 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
             CGFloat minX=orbW*.5,maxX=MAX(minX,w-orbW*.5);
             CGFloat minY=MAX(60,safe.top+6)+orbH/2;
             CGFloat maxY=MAX(minY,h-MAX(36,safe.bottom+8)-orbH/2);
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            self.orb.bounds=CGRectMake(0,0,orbW,orbH);
-            if(!petForm) {
-                UIView *bead=[self.orb viewWithTag:9202];
-                bead.frame=self.orb.bounds;
-                FMApplyOrbOutline(self.orb,FMNotchFamilyPath(FMHandleNotchParams(pill,1,0,0)));
-                // Keep the raised fill aligned with the pill.
-                FMLayoutOrbCapsule(bead, self.left);
-                for(CALayer *layer in bead.layer.sublayers)
-                    if([layer.name isEqualToString:@"fm.orb.capsule"]) layer.opacity=1;
-                self.orbUpdateLine.hidden=NO;
-                CGFloat scale=FMOrbScale();
-                CGFloat beadReach=FMOrbStyleValue(@"orbHandleReach")*scale;
-                CGFloat baseGap=!FMOrbHandleIsCapsule() ? FMOrbStyleValue(@"orbDropletBase")*scale : 0;
-                CGFloat centerX=self.left ? (baseGap + beadReach*.5) : (beadReach*.5);
-                self.orbUpdateLine.center=CGPointMake(centerX,orbH*.5);
+            if(!_panRepositionStyled) {
+                [self stopDropletPull];
+                if(_dropletPanelPrepared) [self removePanel];
+                // A pull that turned into a slide drops the drawer it had started.
+                if(_morphActive) [self abortDrawerMorph];
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                self.orb.bounds=CGRectMake(0,0,orbW,orbH);
                 [self.orb viewWithTag:9204].alpha=0;
+                if(!petForm) {
+                    UIView *bead=[self.orb viewWithTag:9202];
+                    bead.frame=self.orb.bounds;
+                    FMApplyOrbOutline(self.orb,FMNotchFamilyPath(FMHandleNotchParams(pill,1,0,0)));
+                    // Keep the raised fill aligned with the pill.
+                    FMLayoutOrbCapsule(bead, self.left);
+                    for(CALayer *layer in bead.layer.sublayers)
+                        if([layer.name isEqualToString:@"fm.orb.capsule"]) layer.opacity=1;
+                    self.orbUpdateLine.hidden=NO;
+                    CGFloat scale=FMOrbScale();
+                    CGFloat beadReach=FMOrbStyleValue(@"orbHandleReach")*scale;
+                    CGFloat baseGap=!FMOrbHandleIsCapsule() ? FMOrbStyleValue(@"orbDropletBase")*scale : 0;
+                    CGFloat centerX=self.left ? (baseGap + beadReach*.5) : (beadReach*.5);
+                    self.orbUpdateLine.center=CGPointMake(centerX,orbH*.5);
+                    [self.orb viewWithTag:9204].alpha=0;
+                }
+                [CATransaction commit];
+                _panRepositionStyled=YES;
             }
-            [CATransaction commit];
             self.orb.center=CGPointMake(Clamp(p.x,minX,maxX),Clamp(p.y,minY,maxY));
             
         } else if(_panUsesDroplet) {
@@ -3226,7 +3402,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
             self.left=self.orb.center.x<self.window.bounds.size.width*.5;
             ((FMHitButton *)self.orb).docksLeft=self.left;
             self.orbY=Clamp(self.orb.center.y/self.window.bounds.size.height,.1,.9);
-            SetPref(@"onLeft",@(self.left));SetPref(@"orbY",@(self.orbY));
+            FMSetPrefs(@{@"onLeft":@(self.left), @"orbY":@(self.orbY)});
             if(UIAccessibilityIsReduceMotionEnabled()) {
                 [self drawOrb];
             } else {
@@ -3352,7 +3528,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     [self announceDrawerState];
     if(!opening) {
         self.orbFaded=NO;
-        self.orb.alpha=self.orbNormalAlpha?:0.72;
+        if(!self.beadPet) self.orb.alpha=self.orbNormalAlpha?:0.72;
         [self scheduleOrbFade];
     }
     if(opening) {
@@ -3467,8 +3643,7 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     }
     [panel viewWithTag:9204].alpha=FMSmooth((t-.1)/.5);
     self.dismissLayer.alpha=FMSmooth(t);
-    self.orb.alpha=_morphBeadAlpha*(1-FMSmooth(t/.3));
-    self.beadPet.hidden=t>=.3;
+    if(!self.beadPet) self.orb.alpha=_morphBeadAlpha*(1-FMSmooth(t/.3));
     if(self.drawerPet) {
         CGFloat amount=FMSmooth(t/.3);
         self.drawerPet.alpha=amount;
@@ -3591,8 +3766,8 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
     [self setDrawerContentsHidden:NO inPanel:drawer];
     drawer.hidden=NO;self.dismissLayer.hidden=NO;
     drawer.userInteractionEnabled=NO;self.dismissLayer.userInteractionEnabled=NO;
-    self.orb.alpha=0;self.orb.userInteractionEnabled=NO;
-    self.beadPet.hidden=YES;
+    if(!self.beadPet) self.orb.alpha=0;
+    self.orb.userInteractionEnabled=NO;
     if(instant) {
         self.dismissLayer.alpha=1;
         [self finishDrawerMorph];
@@ -3746,7 +3921,12 @@ static CGFloat FMDropletPullDistance(CGFloat inward,CGFloat scale) {
 }
 // Dragging the open drawer toward its docking edge shrinks it back into the
 // bead under the finger, and a flick or a long enough drag closes it.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return self.beadPet && gesture.view==self.orb && other.view==self.orb &&
+        [other isKindOfClass:UIPanGestureRecognizer.class];
+}
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if(self.beadPet && gestureRecognizer.view==self.orb) return !_isPanning && !_morphActive;
     if([gestureRecognizer isKindOfClass:UILongPressGestureRecognizer.class]) {
         // A long press over an app row belongs to the scrub lens (but not on a
         // close badge); anywhere else it still opens settings.
@@ -4579,7 +4759,7 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     }
     [self.overlayView addSubview:shadow];
     self.panel=shadow;
-    if(small && LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetOnDrawer) {
+    if(small && !self.beadPet && LCOrbitPetRuntime.sharedRuntime.shouldDisplayPetOnDrawer) {
         CGFloat side=MIN(pw,[LCOrbitPetBeadView preferredCapSideForCurrentPetSize]);
         LCOrbitPetBeadView *cap=[[LCOrbitPetBeadView alloc] initWithFrame:CGRectMake((pw-side)/2,-side/2,side,side)
                                                                 placement:LCOrbitPetPlacementDrawerCap];
@@ -4919,8 +5099,6 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
             [icon.heightAnchor constraintEqualToConstant:iconSize]
         ]];
     }
-    stackControl.layer.shouldRasterize=YES;
-    stackControl.layer.rasterizationScale=[UIScreen mainScreen].scale;
     [stackControl addTarget:self action:@selector(toggleHiddenAppsExpansion) forControlEvents:UIControlEventTouchUpInside];
     return stackControl;
 }
@@ -4971,8 +5149,6 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
             [card.heightAnchor constraintEqualToConstant:rowHeight]
         ]];
     }
-    stackControl.layer.shouldRasterize=YES;
-    stackControl.layer.rasterizationScale=[UIScreen mainScreen].scale;
     [stackControl addTarget:self action:@selector(toggleHiddenAppsExpansion) forControlEvents:UIControlEventTouchUpInside];
     return stackControl;
 }
@@ -5483,7 +5659,8 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
         if(darkCard) [s addArrangedSubview:[LCOrbitSettingsViews groupWithTitle:@"夜间" card:darkCard theme:theme]];
     } else if([category isEqualToString:@"multitask"] || [category isEqualToString:@"behavior"]) {
         UIView *enableCard=FMCreateGroupedCard(@[
-            [self switchRowWithTitle:@"开启多任务" key:@"fullscreenMultitask" defaultValue:NO tag:19]
+            [self switchRowWithTitle:@"开启多任务" key:@"fullscreenMultitask" defaultValue:NO tag:19],
+            [self switchRowWithTitle:@"后台保活" key:@"multitaskKeepAlive" defaultValue:NO tag:28]
         ],16);
         if(enableCard) [s addArrangedSubview:enableCard];
 
@@ -5586,28 +5763,33 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
 }
 - (void)refreshSystemAppearance {
     if(!self.window) return;
-    FMStyleScene=self.window.windowScene;
-    UIUserInterfaceStyle style=FMSystemAppearance();
-    UIUserInterfaceStyle renderedStyle=FMMenuAppearance();
-    UIUserInterfaceStyle override=FMMenuOverride();
-    BOOL changed=style!=self.lastSystemStyle || renderedStyle!=self.lastMenuStyle ||
-        self.overlayView.overrideUserInterfaceStyle!=override;
-    self.lastSystemStyle=style;
-    self.lastMenuStyle=renderedStyle;
-    // Never allow the Guest's inherited scene trait to recolor the module.
-    // Follow System is also pinned explicitly and refreshed on appearance changes.
-    self.overlayView.overrideUserInterfaceStyle=override;
-    if(self.settingsWindow) {
-        changed=changed || self.settingsWindow.overrideUserInterfaceStyle!=override;
-        self.settingsWindow.overrideUserInterfaceStyle=override;
+    FMBeginPreferenceSnapshot();
+    @try {
+        FMStyleScene=self.window.windowScene;
+        UIUserInterfaceStyle style=FMSystemAppearance();
+        UIUserInterfaceStyle renderedStyle=FMMenuAppearance();
+        UIUserInterfaceStyle override=FMMenuOverride();
+        BOOL changed=style!=self.lastSystemStyle || renderedStyle!=self.lastMenuStyle ||
+            self.overlayView.overrideUserInterfaceStyle!=override;
+        self.lastSystemStyle=style;
+        self.lastMenuStyle=renderedStyle;
+        // Never allow the Guest's inherited scene trait to recolor the module.
+        // Follow System is also pinned explicitly and refreshed on appearance changes.
+        self.overlayView.overrideUserInterfaceStyle=override;
+        if(self.settingsWindow) {
+            changed=changed || self.settingsWindow.overrideUserInterfaceStyle!=override;
+            self.settingsWindow.overrideUserInterfaceStyle=override;
+        }
+        if(!changed) return;
+        if(self.settingsWindow) [self updateSettingsContent];
+        else [self draw];
+        FMLog(@"system-appearance",[NSString stringWithFormat:@"screen=%ld scene=%ld menu=%ld mode=%ld",
+            (long)UIScreen.mainScreen.traitCollection.userInterfaceStyle,
+            (long)self.window.windowScene.traitCollection.userInterfaceStyle,
+            (long)renderedStyle,(long)[HostDefaults() integerForKey:Pref(@"appearanceMode")]]);
+    } @finally {
+        FMEndPreferenceSnapshot();
     }
-    if(!changed) return;
-    if(self.settingsWindow) [self updateSettingsContent];
-    else [self draw];
-    FMLog(@"system-appearance",[NSString stringWithFormat:@"screen=%ld scene=%ld menu=%ld mode=%ld",
-        (long)UIScreen.mainScreen.traitCollection.userInterfaceStyle,
-        (long)self.window.windowScene.traitCollection.userInterfaceStyle,
-        (long)renderedStyle,(long)[HostDefaults() integerForKey:Pref(@"appearanceMode")]]);
 }
 - (void)cancelAppearanceCheck {
     self.appearancePollGeneration++;
@@ -5620,8 +5802,10 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     self.appearancePollScheduled=YES;
     NSUInteger generation=self.appearancePollGeneration;
     UIWindow *expectedWindow=self.window;
+    int64_t intervalSeconds=5;
+    if(@available(iOS 17.0,*)) intervalSeconds=10;
     __weak typeof(self) weakSelf=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(2*NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(intervalSeconds*NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         typeof(self) manager=weakSelf;
         // Old jobs must never revive a new poll loop after disable or Scene replacement.
@@ -5669,6 +5853,7 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     if(restoreKey) [prior makeKeyWindow];
     [self.orbitContext.overlays unmountModule:@"FloatingMenu"];
     self.overlayView=nil;
+    self.petOverviewWindow=nil;
     self.window=nil;
     self.orb=nil;
     self.panel=nil;
@@ -5691,6 +5876,10 @@ static void FMDrawAppIcon(UIView *box,NSDictionary *app,CGFloat size,BOOL curren
     [row addSubview:l];
     UISwitch *sw=[UISwitch new]; sw.on=BoolPref(key,def); sw.tag=tag;
     if(tag==19) sw.enabled=FMHostUI() && [[LCOrbitCore sharedCore] isModuleEnabled:@"FloatingMenu"];
+    if(tag==28) {
+        sw.enabled=[LCOrbitMultitask isManagingWindows];
+        sw.accessibilityHint=@"切换到其他应用时尽量保留微珠管理的任务，系统仍可能回收进程";
+    }
     sw.translatesAutoresizingMaskIntoConstraints=NO;
     sw.onTintColor=FMSwitchGreen();
     [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
@@ -6297,7 +6486,11 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         sourceRow.layer.borderColor=[FMAccent() colorWithAlphaComponent:.36].CGColor;
         [group addSubview:lifted];
         [group bringSubviewToFront:lifted];
-        state=[@{@"group":group,@"lifted":lifted,
+        NSArray<UIView *> *rows=[group.arrangedSubviews copy];
+        NSMutableArray<NSNumber *> *midYs=[NSMutableArray arrayWithCapacity:rows.count];
+        for(UIView *row in rows) [midYs addObject:@(CGRectGetMidY(row.frame))];
+        CGFloat slotStep=rows.count>1 ? fabs(midYs[1].doubleValue-midYs[0].doubleValue) : CGRectGetHeight(sourceRow.frame)+group.spacing;
+        state=[@{@"group":group,@"lifted":lifted,@"rows":rows,@"midYs":midYs,@"slotStep":@(slotStep),
                  @"startY":@(finger.y),@"centerY":@(CGRectGetMidY(sourceRow.frame)),
                  @"original":@(original),@"index":@(original)} mutableCopy];
         objc_setAssociatedObject(gesture,@selector(sortDrag:),state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -6307,20 +6500,30 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         UIView *lifted=state[@"lifted"];
         CGFloat y=[state[@"centerY"] doubleValue]+finger.y-[state[@"startY"] doubleValue];
         lifted.center=CGPointMake(CGRectGetMidX(sourceRow.frame),y);
-        // Compute insertion against real, untransformed row frames, rather
-        // than against the floating snapshot. The vacancy travels live.
+        // Compute insertion against cached slot midpoints and animate siblings
+        // with transforms so dragging never triggers Auto Layout solves per swap.
+        NSArray<UIView *> *rows=state[@"rows"];
+        NSArray<NSNumber *> *midYs=state[@"midYs"];
+        NSUInteger original=[state[@"original"] unsignedIntegerValue];
+        CGFloat slotStep=[state[@"slotStep"] doubleValue];
         NSUInteger destination=0;
-        for(UIView *row in group.arrangedSubviews) {
-            if(row==sourceRow) continue;
-            if(y>CGRectGetMidY(row.frame)) destination++;
+        for(NSUInteger i=0;i<rows.count;i++) {
+            if(i==original) continue;
+            if(y>midYs[i].doubleValue) destination++;
         }
         if(destination!=[state[@"index"] unsignedIntegerValue]) {
-            [group layoutIfNeeded];
-            [group insertArrangedSubview:sourceRow atIndex:destination];
             state[@"index"]=@(destination);
-            [UIView animateWithDuration:.23 delay:0
+            [UIView animateWithDuration:.20 delay:0
                 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionCurveEaseInOut
-                animations:^{ [group layoutIfNeeded]; }
+                animations:^{
+                    for(NSUInteger i=0;i<rows.count;i++) {
+                        CGFloat shift=0;
+                        if(i==original) shift=((CGFloat)destination-(CGFloat)original)*slotStep;
+                        else if(destination>original && i>original && i<=destination) shift=-slotStep;
+                        else if(destination<original && i>=destination && i<original) shift=slotStep;
+                        rows[i].transform=shift!=0?CGAffineTransformMakeTranslation(0,shift):CGAffineTransformIdentity;
+                    }
+                }
                 completion:nil];
             // A subtle tick signals the slot has moved, not every frame.
             FMHaptic(UIImpactFeedbackStyleLight,.22);
@@ -6333,15 +6536,15 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         NSUInteger from=[items indexOfObject:app];
         NSUInteger destination=from;
         if(state) {
+            NSArray<UIView *> *rows=state[@"rows"];
+            NSUInteger original=[state[@"original"] unsignedIntegerValue];
             NSUInteger index=[state[@"index"] unsignedIntegerValue];
-            destination=cancelled?[state[@"original"] unsignedIntegerValue]:index;
-            if(cancelled && destination!=index) {
-                [group layoutIfNeeded];
+            destination=cancelled?original:index;
+            for(UIView *row in rows) row.transform=CGAffineTransformIdentity;
+            if(!cancelled && destination!=original && destination<group.arrangedSubviews.count) {
                 [group insertArrangedSubview:sourceRow atIndex:destination];
-                [UIView animateWithDuration:.20 delay:0
-                    options:UIViewAnimationOptionBeginFromCurrentState
-                    animations:^{ [group layoutIfNeeded]; } completion:nil];
             }
+            [group layoutIfNeeded];
         } else if(!cancelled) {
             // Also support interruption/recovery if a recognizer has no
             // matching Began callback; never leave the app unmovable.
@@ -6714,6 +6917,7 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
         case 25:key=@"autoCheckUpdate";break;
         case 26:key=@"autoLaunchLastApp";break;
         case 27:key=@"adaptiveActivePreviewOnly";break;
+        case 28:key=@"multitaskKeepAlive";break;
         case 4:key=AppPref();break;
         default:return;
     }
@@ -8785,7 +8989,7 @@ static UIView *FMDockCard(UIStackView *rows) {
 // applyMorphProgress: draws it.
 - (void)applyProgress:(CGFloat)progress {
     _progress=progress;
-    [self syncHeight];
+    if(!_link) [self syncHeight];
     if(!_glass) return;
     CGFloat raw=MAX(progress,0),t=MIN(raw,1);
     CGFloat outlineProgress=_placed?t:0;
@@ -8817,7 +9021,11 @@ static UIView *FMDockCard(UIStackView *rows) {
     _drawer.hidden=raw<=.001;
     _drawer.alpha=_placed?1:FMSmooth(t);
     _bead.alpha=[self restAlpha]*(1-FMSmooth(t/.3));
-    [self setNeedsLayout];
+    if(_scene && !_dirty && fabs(CGRectGetWidth(self.bounds)-_builtWidth)<=.5) {
+        [UIView performWithoutAnimation:^{ [self placeScene]; }];
+    } else {
+        [self setNeedsLayout];
+    }
 }
 - (void)stopLink {
     [_link invalidate];
@@ -8882,6 +9090,13 @@ static UIView *FMDockCard(UIStackView *rows) {
     _zeta=open?.68:.82;
     _tick=0;
     _elapsed=0;
+    CGFloat targetHeight=_closedHeight+(_openHeight-_closedHeight)*target;
+    if(self.heightConstraint && fabs(self.heightConstraint.constant-targetHeight)>.5) {
+        self.heightConstraint.constant=targetHeight;
+        [UIView animateWithDuration:open?.46:.40 delay:0 usingSpringWithDamping:open?.68:.82
+            initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
+            animations:^{ [self.superview layoutIfNeeded]; } completion:nil];
+    }
     if(_link) return;
     _link=[CADisplayLink displayLinkWithTarget:self selector:@selector(springFrame:)];
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -8894,10 +9109,13 @@ static UIView *FMDockCard(UIStackView *rows) {
     FMSpringStep(&x,&v,target,_omega,_zeta,dt);
     _velocity=v;
     BOOL arrived=(fabs(x-target)<.004 && fabs(v)<.15) || _elapsed>1.2;
-    [self applyProgress:arrived?target:x];
-    if(!arrived) return;
+    if(!arrived) {
+        [self applyProgress:x];
+        return;
+    }
     _velocity=0;
     [self stopLink];
+    [self applyProgress:target];
     if(!_open) [self scheduleFade];
 }
 - (void)tapped {

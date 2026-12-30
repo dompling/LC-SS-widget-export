@@ -9,6 +9,7 @@
 #import <objc/runtime.h>
 #import <string.h>
 #import <math.h>
+#include <stdbool.h>
 
 BOOL OrbitMethodMatches(Class cls, NSString *name, const char *result, NSArray<NSString *> *arguments) {
     Method method=cls?class_getInstanceMethod(cls,NSSelectorFromString(name)):NULL;
@@ -108,6 +109,11 @@ BOOL OrbitLegacyFinalHookOmitted(BOOL legacySceneOS, Class remoteClass, NSDictio
 static char SnapshotKey, ConstraintsKey, HostingPlacementKey, GeometryLogKey, ViewportReadyKey;
 static char UIKitSyncSignatureKey, UIKitSyncPendingKey;
 static Class WindowClass, DockClass;
+static NSMutableSet<UIViewController *> *BackgroundWindows;
+static __weak UIViewController *BackgroundActiveWindow;
+static NSUInteger BackgroundExited;
+static BOOL EnteredBackground;
+static char BackgroundPausedKey;
 static IMP OriginalInit, OriginalSetup, OriginalVertical, OriginalFrame;
 static IMP OriginalSafeArea, OriginalSettings, OriginalExit, OriginalInitialized;
 static IMP OriginalLayout, OriginalShowDock, OriginalShowHidden, OriginalToggleDock;
@@ -841,6 +847,12 @@ static void Exited(UIViewController *window,SEL selector,id scene) {
     BOOL managed=Fullscreen();
     ((void(*)(id,SEL,id))OriginalExit)(window,selector,scene);
     if(![(id)scene isAppRunning]) {
+        if([BackgroundWindows containsObject:window]) {
+            [BackgroundWindows removeObject:window];
+            BackgroundExited++;
+            [LCOrbitLog appendEvent:@"multitask-background-exit"
+                details:@{@"bundle":[scene bundleId] ?: @"unknown"} kind:@"runtime"];
+        }
         [LCOrbitMultitask forgetWindow:window];
         if(managed) {
             SetVisible(window,selector,NO);
@@ -996,6 +1008,79 @@ static void PiPStopped(id manager,SEL selector,id controller) {
 static void PiPStarting(id manager,SEL selector,id controller) {
     [LCOrbitTaskSwitcher dismiss];
     ((void(*)(id,SEL,id))OriginalPiPStarting)(manager,selector,controller);
+}
+
+static BOOL OrbitKeepAliveEnabled(void) {
+    return Fullscreen() && [[LCOrbitStorage preferences] boolForKey:@"LCFloatingMenu.multitaskKeepAlive"];
+}
+
+static BOOL OrbitWindowClosing(UIViewController *window) {
+    SEL selector=NSSelectorFromString(@"isAppTerminationRequested");
+    return [window respondsToSelector:selector] && ((BOOL(*)(id,SEL))objc_msgSend)(window,selector);
+}
+
+static void OrbitBackgroundEvent(NSNotification *note) {
+    SEL toggle=NSSelectorFromString(@"setBackgroundNotificationEnabled:");
+    SEL modern=NSSelectorFromString(@"usesHostingControllerAPI");
+    if([note.name isEqual:UIApplicationDidBecomeActiveNotification]) {
+        if(!BackgroundWindows) return;
+        BOOL restore=EnteredBackground && OrbitKeepAliveEnabled();
+        UIViewController *previous=BackgroundActiveWindow;
+        NSArray *windows=BackgroundWindows.allObjects;
+        BackgroundWindows=nil;
+        BackgroundActiveWindow=nil;
+        EnteredBackground=NO;
+        NSUInteger alive=0,detached=0,stopped=0;
+        for(UIViewController *window in windows) {
+            id scene=SceneController(window);
+            BOOL paused=[objc_getAssociatedObject(scene,&BackgroundPausedKey) boolValue];
+            objc_setAssociatedObject(scene,&BackgroundPausedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if(![scene isAppRunning] || OrbitWindowClosing(window)) { stopped++;continue; }
+            alive++;
+            if(paused && [scene respondsToSelector:toggle]) {
+                SEL ignored=NSSelectorFromString(@"shouldIgnoreSceneUpdates");
+                if(![scene respondsToSelector:ignored] || !((BOOL(*)(id,SEL))objc_msgSend)(scene,ignored))
+                    ((void(*)(id,SEL,bool))objc_msgSend)(scene,toggle,true);
+            }
+            if(OrbitPiPProtectedWindow(window)) continue;
+            if(restore && !window.viewIfLoaded.window && window.parentViewController.viewIfLoaded.window)
+                PositionHostingView(window,YES);
+            if(!window.viewIfLoaded.window) { detached++;continue; }
+            if(restore) {
+                [LCOrbitMultitask recordWindow:window bundle:[scene bundleId] container:[scene dataUUID]];
+                if(window==previous && (![LCOrbitMultitask activeWindow] || [LCOrbitMultitask activeWindow]==window))
+                    Activate(window,NSSelectorFromString(@"orbit_activate"));
+            }
+        }
+        [LCOrbitLog appendEvent:@"multitask-resume"
+            details:@{@"alive":@(alive),@"detached":@(detached),@"exited":@(BackgroundExited+stopped)} kind:@"runtime"];
+        return;
+    }
+    if(!OrbitKeepAliveEnabled()) return;
+    BOOL background=[note.name isEqual:UIApplicationDidEnterBackgroundNotification];
+    if(!BackgroundWindows) {
+        BackgroundWindows=[NSMutableSet set];
+        BackgroundActiveWindow=[LCOrbitMultitask activeWindow];
+        BackgroundExited=0;
+    }
+    if(EnteredBackground) return;
+    EnteredBackground=background;
+    NSUInteger handled=0;
+    for(UIViewController *window in [LCOrbitMultitask windows]) {
+        id scene=SceneController(window);
+        if(![scene isAppRunning] || OrbitWindowClosing(window) || OrbitPiPProtectedWindow(window)) continue;
+        [BackgroundWindows addObject:window];
+        if(!OrbitMethodMatches([scene class],@"setBackgroundNotificationEnabled:",@encode(void),@[@(@encode(bool))]) ||
+           !OrbitMethodMatches([scene class],@"usesHostingControllerAPI",@encode(BOOL),@[])) continue;
+        BOOL hosted=((BOOL(*)(id,SEL))objc_msgSend)(scene,modern);
+        if(hosted && !background) continue;
+        if(!hosted && objc_getAssociatedObject(scene,&BackgroundPausedKey)) continue;
+        ((void(*)(id,SEL,bool))objc_msgSend)(scene,toggle,false);
+        if(!hosted) objc_setAssociatedObject(scene,&BackgroundPausedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        handled++;
+    }
+    [LCOrbitLog appendEvent:@"multitask-keep-alive"
+        details:@{@"phase":note.name,@"tracked":@(BackgroundWindows.count),@"handled":@(handled)} kind:@"runtime"];
 }
 
 @implementation LCOrbitMultitask (Presentation)
@@ -1158,6 +1243,11 @@ static void PiPStarting(id manager,SEL selector,id controller) {
         Replace(pipClass,@"pictureInPictureControllerWillStartPictureInPicture:",(IMP)PiPStarting,&OriginalPiPStarting);
     if(OrbitMethodMatches(pipClass,@"pictureInPictureControllerDidStopPictureInPicture:",@encode(void),@[@"@"]))
         Replace(pipClass,@"pictureInPictureControllerDidStopPictureInPicture:",(IMP)PiPStopped,&OriginalPiPStopped);
+    for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationDidEnterBackgroundNotification,
+                           UIApplicationDidBecomeActiveNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+            usingBlock:^(NSNotification *note) { OrbitBackgroundEvent(note); }];
+    }
     installed=YES;
     return YES;
 }

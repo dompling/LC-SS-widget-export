@@ -1,6 +1,7 @@
 #import "LCOrbitUpdateSettingsVC.h"
 #import "LCOrbitSettingsPolicy.h"
 #import "LCOrbitUpdateEngine.h"
+#import "LCOrbitUpdateNotify.h"
 #import "LCOrbitUpdateBinding.h"
 #import "LCOrbitStorage.h"
 #import "LCOrbitHost.h"
@@ -168,9 +169,10 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
         content.sound = UNNotificationSound.defaultSound;
         NSString *ident = [NSString stringWithFormat:@"LCOrbit.test.%@",
                            NSUUID.UUID.UUIDString];
+        [LCOrbitUpdateNotify prepareForegroundNotifications];
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:ident
                                                                              content:content
-                                                                             trigger:nil];
+                                                                             trigger:[UNTimeIntervalNotificationTrigger triggerWithTimeInterval:5 repeats:NO]];
         [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (error) {
@@ -178,7 +180,7 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
                                     message:[NSString stringWithFormat:@"发送失败：%@",
                                              error.localizedDescription ?: @"未知错误"]];
                 } else {
-                    [weakSelf showMessage:@"发送测试通知" message:@"已发送，请回到桌面查看通知。"];
+                    [weakSelf showMessage:@"发送测试通知" message:@"已安排在 5 秒后发送。请现在返回桌面，并查看通知中心。"];
                 }
             });
         }];
@@ -189,13 +191,13 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
         if (status == UNAuthorizationStatusAuthorized ||
             status == UNAuthorizationStatusProvisional ||
             status == UNAuthorizationStatusEphemeral) {
-            send();
+            dispatch_async(dispatch_get_main_queue(), send);
             return;
         }
         if (status == UNAuthorizationStatusDenied) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [weakSelf showMessage:@"发送测试通知"
-                                message:@"通知权限已被关闭，请到系统设置里为微珠重新打开通知。"];
+                                message:@"通知权限已被关闭，请在系统设置中允许 LiveContainer 发送通知。"];
             });
             return;
         }
@@ -205,7 +207,7 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
                               completionHandler:^(BOOL granted, NSError *error) {
             (void)error;
             if (granted) {
-                send();
+                dispatch_async(dispatch_get_main_queue(), send);
                 return;
             }
             dispatch_async(dispatch_get_main_queue(), ^{

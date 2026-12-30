@@ -110,4 +110,20 @@ static NSError *BSError(NSString *message) {
     return [folder URLByAppendingPathComponent:name];
 }
 
++ (BOOL)deleteSnapshot:(NSURL *)snapshot error:(NSError **)error {
+    if (!snapshot.isFileURL || !snapshot.path.length) {
+        if (error) *error = BSError(@"备份文件不可用");
+        return NO;
+    }
+    NSURL *folder = snapshot.URLByDeletingLastPathComponent;
+    if (!folder.path.length) {
+        if (error) *error = BSError(@"备份文件不可用");
+        return NO;
+    }
+    BOOL scoped = [folder startAccessingSecurityScopedResource];
+    BOOL removed = [NSFileManager.defaultManager removeItemAtURL:snapshot error:error];
+    if (scoped) [folder stopAccessingSecurityScopedResource];
+    return removed;
+}
+
 @end

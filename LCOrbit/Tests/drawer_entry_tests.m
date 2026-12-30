@@ -36,6 +36,7 @@ typedef NSObject UIWindow;
 @property(nonatomic) BOOL isOpen,orbFaded;
 @property(nonatomic) double orbNormalAlpha;
 @property(nonatomic,strong) EntryOrb *orb;
+@property(nonatomic,weak) id beadPet;
 @property(nonatomic,strong) id panel;
 @property(nonatomic,copy) NSString *page;
 @property(nonatomic,copy) NSArray *apps;
