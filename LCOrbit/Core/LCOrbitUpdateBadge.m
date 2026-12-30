@@ -75,13 +75,42 @@ static BOOL ContainsQueueItem(UINavigationItem *item) {
 @property(nonatomic,copy) NSString *badgeText;
 @end
 
+/// UIBarButtonItem.badge 是 iOS 26 新增 API，CI 的 Xcode 16.4 / iOS 18.5 SDK 里没有声明，
+/// 用运行时读写，避免编译期依赖。
+static id OrbitItemBadge(UIBarButtonItem *entry) {
+    SEL getter = NSSelectorFromString(@"badge");
+    if (![entry respondsToSelector:getter]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(entry, getter);
+}
+
+static void OrbitSetItemBadge(UIBarButtonItem *entry, id badge) {
+    SEL setter = NSSelectorFromString(@"setBadge:");
+    if (![entry respondsToSelector:setter]) return;
+    ((void (*)(id, SEL, id))objc_msgSend)(entry, setter, badge);
+}
+
+static id OrbitBadgeWithCount(NSInteger count) {
+    Class badgeClass = NSClassFromString(@"UIBarButtonItemBadge");
+    SEL make = NSSelectorFromString(@"badgeWithCount:");
+    if (!badgeClass || ![badgeClass respondsToSelector:make]) return nil;
+    return ((id (*)(id, SEL, NSInteger))objc_msgSend)(badgeClass, make, count);
+}
+
+static NSString *OrbitBadgeStringValue(id badge) {
+    SEL value = NSSelectorFromString(@"stringValue");
+    if (!badge || ![badge respondsToSelector:value]) return nil;
+    id result = ((id (*)(id, SEL))objc_msgSend)(badge, value);
+    return [result isKindOfClass:NSString.class] ? result : nil;
+}
+
 static BOOL QueueBadgeIsCurrent(UIBarButtonItem *entry) {
     LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
     if (!button || button.displayedRevision != updateRevision) return NO;
     if (@available(iOS 26.0, *)) {
-        if (!updates.count) return entry.badge == nil;
-        if (!entry.badge) return NO;
-        NSString *actual = entry.badge.stringValue;
+        id badge = OrbitItemBadge(entry);
+        if (!updates.count) return badge == nil;
+        if (!badge) return NO;
+        NSString *actual = OrbitBadgeStringValue(badge);
         return actual == button.badgeText || [actual isEqual:button.badgeText];
     }
     return button.countLabel.hidden == (updates.count == 0) &&
@@ -187,9 +216,9 @@ static void RefreshQueueButton(UINavigationBar *bar) {
     BOOL needsLayout = NO;
     if (@available(iOS 26.0, *)) {
         if (!attached || !QueueBadgeIsCurrent(entry)) {
-            UIBarButtonItemBadge *badge = updates.count ? [UIBarButtonItemBadge badgeWithCount:updates.count] : nil;
-            button.badgeText = badge.stringValue;
-            entry.badge = badge;
+            id badge = updates.count ? OrbitBadgeWithCount(updates.count) : nil;
+            button.badgeText = OrbitBadgeStringValue(badge);
+            OrbitSetItemBadge(entry, badge);
             needsLayout = YES;
         }
     } else {
