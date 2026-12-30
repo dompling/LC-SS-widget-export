@@ -13,6 +13,7 @@ static NSHashTable<UIView *> *hosts;
 static NSHashTable<UINavigationBar *> *bars;
 static char imageKey, overlayKey, buttonKey, hostCacheKey;
 static BOOL versionStyle;
+static BOOL showAppUpdates;
 static Class gridCellClass;
 static Class gridControllerClass;
 
@@ -104,6 +105,8 @@ static NSString *OrbitBadgeStringValue(id badge) {
 }
 
 static BOOL QueueBadgeIsCurrent(UIBarButtonItem *entry) {
+    if (!showAppUpdates) return entry.hidden;
+    if (entry.hidden) return NO;
     LCOrbitQueueButton *button = (LCOrbitQueueButton *)entry.customView;
     if (!button || button.displayedRevision != updateRevision) return NO;
     if (@available(iOS 26.0, *)) {
@@ -187,6 +190,11 @@ static void RefreshQueueButton(UINavigationBar *bar) {
     UINavigationItem *item = bar.topItem;
     if (!item || !LCOrbitIsAppsBar(bar)) return;
     UIBarButtonItem *entry = objc_getAssociatedObject(item, &buttonKey);
+    if (!showAppUpdates) {
+        if (entry && !entry.hidden) entry.hidden = YES;
+        return;
+    }
+    if (entry.hidden) entry.hidden = NO;
     if (!entry) {
         entry = [[UIBarButtonItem alloc] initWithCustomView:[LCOrbitQueueButton new]];
         objc_setAssociatedObject(item, &buttonKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -494,7 +502,7 @@ static void UpdateIcon(UIView *host) {
         }
     }
 
-    NSDictionary *update = bundle ? updates[bundle] : nil;
+    NSDictionary *update = showAppUpdates && bundle ? updates[bundle] : nil;
     LCOrbitUpdateProgress *progress = bundle ? [LCOrbitUpdateInstall progressForBundle:bundle] : nil;
     BOOL showsMask = progress.showsMask;
     BOOL hasUpdate = update != nil;
@@ -636,6 +644,8 @@ static void ObserveLayout(Class cls, BOOL toolbar) {
 }
 
 static void ReloadUpdates(void) {
+    id automatic = [LCOrbitStorage.preferences objectForKey:@"LCFloatingMenu.autoCheckUpdate"];
+    showAppUpdates = ![automatic respondsToSelector:@selector(boolValue)] || [automatic boolValue];
     updates = LCOrbitModulesEnabled() ? LCOrbitUpdateEngine.updates : @{};
     updateRevision++;
     versionStyle = [[LCOrbitStorage preferences] boolForKey:@"LCFloatingMenu.updateBadgeStyle"];

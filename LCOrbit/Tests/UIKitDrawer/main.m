@@ -5,6 +5,7 @@
 #import "LCOrbit/Core/LCOrbitCore.h"
 #import "LCOrbit/Core/LCOrbitStorage.h"
 #import "LCOrbit/Core/LCOrbitUpdateBadge.h"
+#import "LCOrbit/Core/LCOrbitUpdateSettingsVC.h"
 #import "LCOrbit/Core/LCOrbitUpdateEngine.h"
 #import "LCOrbit/Core/LCOrbitUpdateInstall.h"
 #import "LCOrbit/Core/LCOrbitBackupZip.h"
@@ -2248,6 +2249,10 @@ static void RunOfficialInstallChecks(NSString *documents, void (^done)(void)) {
     });
 }
 
+@interface LCOrbitUpdateSettingsVC (ToggleFixture)
+- (void)autoCheckToggled:(UISwitch *)sender;
+@end
+
 static void RunUpdateIntegration(UIView *view) {
     LCOrbitPreferences *preferences = LCOrbitStorage.preferences;
     [preferences setBool:NO forKey:@"LCFloatingMenu.builtinSourcesEnabled"];
@@ -2300,6 +2305,14 @@ static void RunUpdateIntegration(UIView *view) {
     Check(@"single-host-group-preserved", item.trailingItemGroups.count == 2 && [item.trailingItemGroups containsObject:group], nil);
     UIButton *button = (UIButton *)item.trailingItemGroups.firstObject.barButtonItems.firstObject.customView;
     Check(@"empty-queue-check-enabled", button.enabled && [button.accessibilityLabel isEqual:@"立即检测"], nil);
+    LCOrbitUpdateSettingsVC *settings = [[LCOrbitUpdateSettingsVC alloc] initWithTheme:[LCOrbitSettingsTheme new]];
+    UISwitch *toggle = [UISwitch new];
+    void (^setAutomatic)(BOOL) = ^(BOOL enabled) {
+        toggle.on = enabled;
+        [settings autoCheckToggled:toggle];
+    };
+    UIBarButtonItem *queueEntry = item.trailingItemGroups.firstObject.barButtonItems.firstObject;
+    UIBarButtonItem *gridEntry = gridItem.rightBarButtonItems.lastObject;
     __block NSUInteger requests = 0;
     __block NSString *scenario = @"busy";
     __block NSMutableDictionary *cancelledTicket = nil;
@@ -2347,6 +2360,18 @@ static void RunUpdateIntegration(UIView *view) {
         Check(@"local-update-visible", LCOrbitHasAppUpdates() && button.enabled, nil);
         Check(@"banner-badge", UpdateOverlay(banner, @"LCOrbitUpdateBadge") != nil, nil);
         Check(@"cached-grid-image-badge", UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") != nil, nil);
+        setAutomatic(NO);
+        Check(@"disabled-hides-update-buttons", queueEntry.hidden && gridEntry.hidden &&
+              !host.hidden && !link.hidden, nil);
+        Check(@"disabled-hides-badges-keeps-cache", LCOrbitHasAppUpdates() &&
+              !UpdateOverlay(banner, @"LCOrbitUpdateBadge") && !UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge"), nil);
+        LCOrbitStartUpdateHost();
+        Check(@"disabled-survives-host-refresh", queueEntry.hidden && gridEntry.hidden &&
+              !UpdateOverlay(banner, @"LCOrbitUpdateBadge"), nil);
+        setAutomatic(YES);
+        Check(@"enabled-restores-update-controls", !queueEntry.hidden && !gridEntry.hidden &&
+              item.trailingItemGroups.count == 2 && gridItem.rightBarButtonItems.count == 2 &&
+              UpdateOverlay(banner, @"LCOrbitUpdateBadge") && UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge"), nil);
         [cell prepareForReuse];
         Check(@"grid-reuse-clears-overlays", !UpdateOverlay(cell.contentView, @"LCOrbitUpdateBadge") &&
             !UpdateOverlay(cell.contentView, @"LCOrbitIconMask"), nil);
@@ -2366,6 +2391,10 @@ static void RunUpdateIntegration(UIView *view) {
             Check(@"awaiting-host", LCOrbitUpdateInstall.busy && cancelledTicket != nil, nil);
             UIView *gridMask = UpdateOverlay(cell.contentView, @"LCOrbitIconMask");
             Check(@"grid-progress-mask", gridMask && !gridMask.hidden && CGRectEqualToRect(gridMask.frame, gridImage.frame), nil);
+            setAutomatic(NO);
+            Check(@"disabled-preserves-install-progress", LCOrbitUpdateInstall.busy && gridEntry.hidden &&
+                  gridMask.superview == cell.contentView && !gridMask.hidden, nil);
+            setAutomatic(YES);
             [button sendActionsForControlEvents:UIControlEventTouchUpInside];
             Check(@"cancel-stops-queue", !LCOrbitUpdateInstall.busy && [cancelledTicket[@"cancelled"] boolValue], nil);
             if (cancelledTicket) [files removeItemAtURL:cancelledTicket[@"file"] error:NULL];

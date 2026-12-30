@@ -135,6 +135,7 @@ static NSString *const kUpdateBadgeStyleKey = @"LCFloatingMenu.updateBadgeStyle"
 - (void)autoCheckToggled:(UISwitch *)sender {
     [[LCOrbitStorage preferences] setBool:sender.isOn forKey:kAutoCheckUpdateKey];
     [[LCOrbitStorage preferences] synchronize];
+    [NSNotificationCenter.defaultCenter postNotificationName:LCOrbitUpdatesDidChangeNotification object:nil];
     if (self.onAutoCheckChanged) self.onAutoCheckChanged(sender.isOn);
 }
 

@@ -34,6 +34,11 @@ with tempfile.TemporaryDirectory(prefix="orbit-autosign-") as temporary:
     app = Path(temporary) / "PluginAutoSignFixture.app"
     app.mkdir()
     executable = app / "PluginAutoSignFixture"
+    library = app / "LoadedFixture.dylib"
+    subprocess.run(["xcrun", "clang", "-target", f"{arch}-apple-ios16.0-simulator",
+                    "-isysroot", sdk, "-dynamiclib", "-x", "c", "-", "-o", str(library)],
+                   input=b"int orbit_fixture(void) { return 1; }", check=True)
+    run("codesign", "-s", "-", "--force", str(library))
     run("xcrun", "clang", "-target", f"{arch}-apple-ios16.0-simulator",
         "-isysroot", sdk, "-fobjc-arc", "-Wl,-export_dynamic",
         "-framework", "UIKit", "-framework", "Foundation", "-framework", "Security",

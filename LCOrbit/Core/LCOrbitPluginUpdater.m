@@ -3,6 +3,7 @@
 #import "LCOrbitTweakPaths.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <mach-o/loader.h>
+#import <mach-o/dyld.h>
 #import <mach/machine.h>
 #import <sys/stat.h>
 #import <sys/fcntl.h>
@@ -142,26 +143,36 @@ static NSString *UPrivateTweaksRoot(void) {
     if(!root || !root[0]) return nil;
     return [[NSString stringWithUTF8String:root] stringByAppendingPathComponent:@"Documents/Tweaks"];
 }
-// Where the running LC actually loads the host plugin from: <root>/global on
-// 3.8.18, <root> on 3.8.11. See LCOrbitTweakPaths.h.
 static NSString *UPrivatePluginPath(void) {
     NSString *root=UPrivateTweaksRoot();
-    if(!root.length) return nil;
-    NSString *global=LCOrbitTweakGlobalDirectory(root);
-    NSString *candidate=[global stringByAppendingPathComponent:@"LCFloatingMenu.dylib"];
-    if(URegular(candidate)) return candidate;
-    // 3.8.18 install that still has the dylib in the flat root: we can still
-    // update it, but the user has to move it to global/ for LC to load it.
-    NSString *flat=[root stringByAppendingPathComponent:@"LCFloatingMenu.dylib"];
-    return URegular(flat)?flat:nil;
+    if(!LCOrbitTweakIsDirectory(root)) return nil;
+    root=root.stringByResolvingSymlinksInPath;
+    NSString *addons=[root stringByAppendingPathComponent:@"UIAddOns"];
+    NSString *global=[root stringByAppendingPathComponent:@"global"];
+    NSString *name=@"LCFloatingMenu.dylib";
+    uint32_t count=_dyld_image_count();
+    for(uint32_t index=0;index<count;index++) {
+        const char *image=_dyld_get_image_name(index);
+        if(!image) continue;
+        NSString *path=[NSString stringWithUTF8String:image];
+        if(![path.lastPathComponent isEqualToString:name] || !URegular(path)) continue;
+        NSString *directory=path.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath;
+        if([directory isEqualToString:root] || [directory isEqualToString:global] ||
+           [directory isEqualToString:addons] || [directory hasPrefix:[addons stringByAppendingString:@"/"]])
+            return [directory stringByAppendingPathComponent:name];
+    }
+    for(NSString *directory in @[addons,global,root]) {
+        if(!LCOrbitTweakIsDirectory(directory)) continue;
+        NSString *candidate=[directory stringByAppendingPathComponent:name];
+        if(URegular(candidate)) return candidate;
+    }
+    return nil;
 }
 
 + (BOOL)installDownloadedPlugin:(NSData *)binary expectedSHA256:(NSString *)digest error:(NSError **)error {
     if(![LCOrbitHost isHostUI]) return UFail(error,7,@"请在 LC 主界面的微珠设置中心更新插件。");
     if(!UPrivateTweaksRoot()) return UFail(error,8,@"无法找到 LC 私有插件目录，未进行替换。");
     NSString *destination=UPrivatePluginPath();
-    // Only replace a plugin actually loaded from LC's own private Tweaks root.
-    // Never tamper with a bundle, an assigned guest folder, or shared LC root.
     if(!destination) return UFail(error,9,@"未在 LC 私有插件目录找到微珠，请通过原生 Tweaks 页面安装一次。");
     return [self replacePluginData:binary expectedSHA256:digest
                       destination:destination error:error];
@@ -194,7 +205,7 @@ static NSString *UPrivatePluginPath(void) {
         BOOL (*hostVerifier)(const char *)=(BOOL (*)(const char *))dlsym(RTLD_DEFAULT,"checkCodeSignature");
         if(!utils || !shared || ![utils respondsToSelector:sign] ||
            ![utils respondsToSelector:certificate] || ![shared respondsToSelector:password]) {
-            if(completion) completion(NO,UErr(11,@"当前 LC 未提供可验证的原生 ZSign 签名接口，请使用 LC Tweaks 页面签名。"));
+            if(completion) completion(NO,UErr(11,@"当前 LC 未提供可用的原生签名接口，请使用 LC Tweaks 页面签名。"));
             return;
         }
         NSData *cert=((id(*)(id,SEL))objc_msgSend)(utils,certificate);
@@ -214,9 +225,6 @@ static NSString *UPrivatePluginPath(void) {
             if(completion) completion(NO,UErr(13,@"插件路径、二进制或 SHA-256 校验无效，旧插件未被修改。"));
             return;
         }
-        // Keep a temporary original in the same directory until ZSign and the
-        // kernel signature verifier both succeed. The .rollback extension is
-        // deliberately not .dylib, so LC's loader cannot pick it up.
         NSString *backup=[destination stringByAppendingFormat:@".%@.rollback",NSUUID.UUID.UUIDString];
         NSError *copyError=nil;
         if(![NSFileManager.defaultManager copyItemAtPath:destination toPath:backup error:&copyError] ||
@@ -226,7 +234,7 @@ static NSString *UPrivatePluginPath(void) {
         }
         UAutomaticSigningInProgress=YES;
         NSError *installError=nil;
-        if(![self installDownloadedPlugin:binary expectedSHA256:digest error:&installError]) {
+        if(![self replacePluginData:binary expectedSHA256:digest destination:destination error:&installError]) {
             [NSFileManager.defaultManager removeItemAtPath:backup error:nil];
             UAutomaticSigningInProgress=NO;
             if(completion) completion(NO,installError?:UErr(15,@"替换失败。"));

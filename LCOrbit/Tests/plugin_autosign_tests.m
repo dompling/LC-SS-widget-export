@@ -6,6 +6,8 @@
 #import <stdlib.h>
 #import <string.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
+#import <sys/stat.h>
 #import "../Core/LCOrbitPluginUpdater.h"
 #import "../Core/LCOrbitHost.h"
 
@@ -13,6 +15,7 @@ static BOOL Host=YES,HasCert=YES,SignerSuccess=YES,VerifySuccess=YES,RestartAcce
 static BOOL RestartTargetSafe=NO;
 static NSUInteger Calls=0,RestartCalls=0,Assertions=0,Failures=0;
 static NSString *Destination;
+static void Check(BOOL ok,NSString *name);
 
 @implementation LCOrbitHost
 + (BOOL)isHostUI { return Host; }
@@ -45,7 +48,25 @@ static void InstallFixtureSigner(BOOL modern) {
         }
         NSMutableData *data=[[NSData dataWithContentsOfURL:urls.firstObject] mutableCopy];
         [data appendData:[@"SIGNED" dataUsingEncoding:NSUTF8StringEncoding]];
-        BOOL written=[data writeToURL:urls.firstObject atomically:YES];
+        NSURL *target=urls.firstObject;
+        BOOL written;
+        if(modern) {
+            NSFileManager *manager=NSFileManager.defaultManager;
+            NSURL *stage=[target.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+                [@".lc-sign-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+            NSURL *copy=[stage URLByAppendingPathComponent:target.lastPathComponent];
+            struct stat before,after;
+            written=stat(target.fileSystemRepresentation,&before)==0 &&
+                [manager createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:nil error:NULL] &&
+                [manager copyItemAtURL:target toURL:copy error:NULL] &&
+                [data writeToURL:copy atomically:NO] &&
+                rename(copy.fileSystemRepresentation,target.fileSystemRepresentation)==0;
+            [manager removeItemAtURL:stage error:NULL];
+            Check(written && stat(target.fileSystemRepresentation,&after)==0 &&
+                  before.st_ino!=after.st_ino,@"modern signing replaces inode");
+        } else {
+            written=[data writeToURL:target atomically:NO];
+        }
         done(written,written?nil:[NSError errorWithDomain:@"FakeSigner" code:2 userInfo:nil]);
         return nil;
     });
@@ -180,9 +201,39 @@ int main(void) {
               @"guest never replaces");
         Host=YES;
 
-        NSArray *leftovers=[[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]
+        NSFileManager *manager=NSFileManager.defaultManager;
+        NSString *global=[dir stringByAppendingPathComponent:@"global/LCFloatingMenu.dylib"];
+        NSString *addon=[dir stringByAppendingPathComponent:@"UIAddOns/LCFloatingMenu.dylib"];
+        for(NSString *path in @[global,addon]) {
+            [manager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                withIntermediateDirectories:YES attributes:nil error:NULL];
+            [original writeToFile:path atomically:YES];
+            Check(!Install(candidate) && [[NSData dataWithContentsOfFile:path] isEqual:working],
+                  [@"fallback updates " stringByAppendingString:path]);
+            [original writeToFile:path atomically:YES];
+        }
+        Check([[NSData dataWithContentsOfFile:Destination] isEqual:original] &&
+              [[NSData dataWithContentsOfFile:global] isEqual:original],@"fallback leaves lower priority copies intact");
+        [manager removeItemAtPath:global error:NULL];
+        [manager removeItemAtPath:Destination error:NULL];
+        VerifySuccess=NO;
+        error=Install(candidate);
+        Check(error.code==16 && [[NSData dataWithContentsOfFile:addon] isEqual:original],
+              @"add-on verification failure restores original");
+        VerifySuccess=YES;
+        Check(!Install(candidate) && [[NSData dataWithContentsOfFile:addon] isEqual:working],
+              @"standalone add-on signs in place");
+        [original writeToFile:addon atomically:YES];
+        NSString *fixture=[NSBundle.mainBundle pathForResource:@"LoadedFixture" ofType:@"dylib"];
+        Check([manager copyItemAtPath:fixture toPath:global error:NULL],@"copy loadable fixture");
+        void *handle=dlopen(global.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
+        Check(handle!=NULL,@"dyld loads global fixture");
+        Check(!Install(candidate) && [[NSData dataWithContentsOfFile:global] isEqual:working] &&
+              [[NSData dataWithContentsOfFile:addon] isEqual:original],@"loaded global wins over add-on");
+        if(handle) dlclose(handle);
+        NSArray *leftovers=[[manager subpathsOfDirectoryAtPath:dir error:NULL]
             filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *name,NSDictionary *bindings) {
-                return [name hasSuffix:@".rollback"];
+                return [name hasSuffix:@".rollback"] || [name.lastPathComponent hasPrefix:@".lc-sign-"];
             }]];
         Check(leftovers.count==0,@"no rollback artifacts after completed transactions");
         NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
