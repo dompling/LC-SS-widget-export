@@ -7,6 +7,7 @@
 #import "LCOrbitTweakSync.h"
 #import "LCOrbitTweakAudit.h"
 #import "LCOrbitStorage.h"
+#import "LCOrbitTweakPaths.h"
 @interface LCOrbitTweakSync (SaveContract)
 + (BOOL)setAutomaticSyncEnabled:(BOOL)enabled error:(NSError **)error;
 + (BOOL)automaticSyncEnabledForPlugin:(NSString *)name;
@@ -288,6 +289,38 @@ int main(int argc,const char **argv) {
             Check([before isEqual:Bytes([configured stringByAppendingPathComponent:@"LCAppInfo.plist"])],@"existing user-selected folder is never overwritten");
             HostMode=NO;
             Check([LCOrbitTweakCenter guests].count==0 && [LCOrbitTweakSync pluginInventory].count==0,@"file management remains restricted to opted-in host UI");
+            // ---- 3.8.18 layout: TweakLoader scans <root>/global, not <root> ----
+            HostMode=YES;
+            NSString *privateRoot=Root(NO,@"Tweaks");
+            NSString *globalDir=[privateRoot stringByAppendingPathComponent:@"global"];
+            Directory(globalDir);
+            Check(LCOrbitIsModernTweakLayout(privateRoot) &&
+                  [LCOrbitTweakGlobalDirectory(privateRoot) isEqual:globalDir],
+                  @"3.8.18 global subfolder is detected as the global tweak directory");
+            NSString *gName=@"G.dylib";
+            NSString *gPath=[globalDir stringByAppendingPathComponent:gName];
+            NSCAssert([fm copyItemAtPath:[NSString stringWithUTF8String:argv[1]]
+                                  toPath:gPath error:nil],@"global fixture copy");
+            Check([LCOrbitTweakCenter pluginInfo:gName shared:NO][@"exists"]!=nil &&
+                  [[LCOrbitTweakCenter pluginInfo:gName shared:NO][@"path"] isEqual:gPath],
+                  @"pluginInfo resolves a 3.8.18 global plugin");
+            NSArray *globalInventory=[LCOrbitTweakSync pluginInventory];
+            Check(Find(globalInventory,@"name",gName)!=nil,
+                  @"pluginInventory includes 3.8.18 global plugins");
+            NSString *stopped=[LCOrbitTweakCenter setPlugin:gName enabled:NO shared:NO];
+            Check([stopped containsString:@"停用"] &&
+                  Exists([gPath stringByAppendingString:@".disabled"]) && !Exists(gPath),
+                  @"disabling a 3.8.18 global plugin stays inside global/");
+            [LCOrbitTweakCenter setPlugin:gName enabled:YES shared:NO];
+            Check(Exists(gPath) && !Exists([gPath stringByAppendingString:@".disabled"]),
+                  @"re-enabling a 3.8.18 global plugin stays inside global/");
+            NSString *flatName=@"RootOnly.dylib";
+            [NSData.data writeToFile:[privateRoot stringByAppendingPathComponent:flatName] atomically:YES];
+            Check(Find([LCOrbitTweakSync pluginInventory],@"name",flatName)==nil &&
+                  ([[LCOrbitTweakCenter pluginInfo:flatName shared:NO][@"exists"] boolValue]==NO),
+                  @"3.8.18 layout ignores dylibs left in the flat root");
+            [fm removeItemAtPath:[privateRoot stringByAppendingPathComponent:flatName] error:nil];
+
         } @catch(NSException *error) { Check(NO,[@"unexpected fixture exception: " stringByAppendingString:error.description]); }
         @finally {
             for(NSUInteger i=0;i<2;i++) if(handles[i]) dlclose(handles[i]);

@@ -1,4 +1,5 @@
 #import "LCOrbitTweakCenter.h"
+#import "LCOrbitTweakPaths.h"
 #import "LCOrbitGuestService.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitTweakAudit.h"
@@ -32,11 +33,24 @@ static NSString *TCRoot(BOOL shared) {
     if(!base.length) return nil;
     return [base stringByAppendingPathComponent:shared?@"LiveContainer/Tweaks":@"Documents/Tweaks"];
 }
+// Where LC's TweakLoader actually looks for globally enabled tweaks:
+// <root> on 3.8.11, <root>/global on 3.8.18 (see LCOrbitTweakPaths.h).
+static NSString *TCGlobalRoot(NSString *root) {
+    return LCOrbitTweakGlobalDirectory(root);
+}
 static NSString *TCFileInRoot(NSString *root, NSString *name) {
-    NSString *active=[root stringByAppendingPathComponent:name];
+    // Only the directory LC actually loads from: 3.8.18 ignores dylibs parked
+    // in the flat root, so reporting them would be a phantom plugin.
+    NSString *directory=TCGlobalRoot(root);
+    if(!directory.length) return nil;
+    NSString *active=[directory stringByAppendingPathComponent:name];
     if(TCRegular(active)) return active;
     NSString *disabled=[active stringByAppendingString:@".disabled"];
     return TCRegular(disabled)?disabled:nil;
+}
+static BOOL TCGlobalEnabled(NSString *root, NSString *name) {
+    NSString *directory=TCGlobalRoot(root);
+    return directory.length && TCRegular([directory stringByAppendingPathComponent:name]);
 }
 static BOOL TCScope(NSDictionary *guest) {
     NSString *path=guest[@"folder"];
@@ -125,11 +139,15 @@ static NSString *TCResult(NSString *action,NSString *message) {
     if(!TCDirectory(root)) return @[];
     NSString *assigned=[root stringByAppendingPathComponent:managed];
     NSMutableSet *names=[NSMutableSet set];
-    NSArray *entries=[NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil]?:@[];
-    for(NSString *entry in entries) {
-        NSString *name=[entry hasSuffix:@".dylib.disabled"]?
-           [entry substringToIndex:entry.length-9]:entry;
-        if(TCName(name) && TCRegular([root stringByAppendingPathComponent:entry])) [names addObject:name];
+    NSString *globalDir=TCGlobalRoot(root);
+    if(globalDir.length) {
+        NSArray *entries=[NSFileManager.defaultManager contentsOfDirectoryAtPath:globalDir error:nil]?:@[];
+        for(NSString *entry in entries) {
+            NSString *name=[entry hasSuffix:@".dylib.disabled"]?
+               [entry substringToIndex:entry.length-9]:entry;
+            if(TCName(name) && TCRegular([globalDir stringByAppendingPathComponent:entry]))
+                [names addObject:name];
+        }
     }
     // Never silently drop an assigned dylib just because the global source was disabled or deleted.
     for(NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:assigned error:nil]?:@[])
@@ -140,7 +158,7 @@ static NSString *TCResult(NSString *action,NSString *message) {
         if(!source) source=[assigned stringByAppendingPathComponent:name];
         if(!TCRegular(source)) continue;
         NSString *target=[assigned stringByAppendingPathComponent:name];
-        BOOL present=TCRegular(target),globalEnabled=TCRegular([root stringByAppendingPathComponent:name]);
+        BOOL present=TCRegular(target),globalEnabled=TCGlobalEnabled(root,name);
         [rows addObject:@{@"name":name,@"assigned":@(present),
                           @"globalEnabled":@(globalEnabled),
                           @"sourceEnabled":@(globalEnabled),
@@ -250,7 +268,13 @@ static NSString *TCResult(NSString *action,NSString *message) {
     if(![LCOrbitHost isHostUI] || !TCName(name)) return @"无效插件名称。";
     if(!shared && !enabled && [name isEqualToString:@"LCFloatingMenu.dylib"])
         return @"为防止微珠管理入口失效，请从 LC 原生 Tweaks 页面手动停用宿主微珠。";
-    NSString *root=TCRoot(shared),*active=[root stringByAppendingPathComponent:name];
+    NSString *root=TCRoot(shared),*directory=TCGlobalRoot(root);
+    if(!directory.length) return @"无效插件目录。";
+    if(!TCDirectory(directory) && [directory isEqualToString:root]) return @"找不到待切换插件，或目标文件已存在。";
+    if(!TCDirectory(directory))
+        [NSFileManager.defaultManager createDirectoryAtPath:directory
+                                withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *active=[directory stringByAppendingPathComponent:name];
     NSString *disabled=[active stringByAppendingString:@".disabled"];
     NSString *source=enabled?disabled:active,*target=enabled?active:disabled;
     if(!TCRegular(source) || TCExists(target)) return @"找不到待切换插件，或目标文件已存在。";
