@@ -114,6 +114,20 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
 # 只靠 LC 装的时候重签，单独 dlopen 就失败）。跟 LCUpdateChecker/build.sh 一致，
 # 这里用 adhoc 签名，免得每次手动补。
 codesign --force --sign - "$OUT"
+SYMBOLS_DIR="$(dirname "$OUT")/symbols"
+mkdir -p "$SYMBOLS_DIR"
+UNSTRIPPED="$SYMBOLS_DIR/$(basename "$OUT")"
+cp "$OUT" "$UNSTRIPPED"
+codesign --verify --strict "$UNSTRIPPED"
+EXPORTS_BEFORE="$(xcrun nm -gjU "$UNSTRIPPED")"
+xcrun strip -x "$OUT"
+codesign --force --sign - "$OUT"
+codesign --verify --strict "$OUT"
+EXPORTS_AFTER="$(xcrun nm -gjU "$OUT")"
+if [ -z "$EXPORTS_BEFORE" ] || [ "$EXPORTS_BEFORE" != "$EXPORTS_AFTER" ]; then
+    echo "剥离前后导出符号为空或不一致，已中止构建。" >&2
+    exit 1
+fi
 file "$OUT"
 xcrun lipo -info "$OUT"
 sh "$ROOT/LCOrbit/Tests/verify.sh" "$OUT"

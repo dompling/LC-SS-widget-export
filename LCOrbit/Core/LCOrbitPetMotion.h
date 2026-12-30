@@ -919,7 +919,7 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
 
 @interface LCOrbitPetMotionStateMachine : NSObject {
     double _lastInteractMs, _dockDeadlineMs, _stageMoveStartMs, _stageMoveEndMs, _clipEndMs;
-    NSString *_activityFrequency, *_visualFile, *_requestedFile;
+    NSString *_activityFrequency, *_visualFile, *_requestedFile, *_lastActivityFile;
     double _activityAtMs, _activityAfterPeekMs, _visualEndMs, _reactionDurationMs;
     double _minDisplayUntilMs, _autoReturnAtMs, _sleepStageEndMs, _periodicPeekAtMs, _dockDelayMs;
     BOOL _periodicPeekActive, _inBackground, _peekWasSleeping, _peekClipFinished;
@@ -1020,7 +1020,8 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
         _dockDelayMs = 3000.0;
         _periodicPeekEnabled = NO;
         _activityFrequency = @"high";
-        if (snapshot.activityStates.count) _activityAtMs = nowMs + [self _activityDelayMsFirst:YES];
+        if (snapshot.activityStates.count || snapshot.idleAnimations.count)
+            _activityAtMs = nowMs + [self _activityDelayMsFirst:YES];
         _lastInteractMs = nowMs;
         _freeExpanded = NO;
         _expandedCenterX = 0;
@@ -1043,21 +1044,31 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
     _activityAtMs = _activityAfterPeekMs = 0;
 }
 
+- (BOOL)_canDisplayFile:(NSString *)file {
+    NSString *candidate = _onLeft ? (_snapshot.mirroredFiles[file] ?: file) : file;
+    return !_assetReadyLookup || _assetReadyLookup(candidate);
+}
+
 - (NSTimeInterval)playReaction:(NSString *)name {
     if (_inBackground || _positionStage != LCOrbitPetMotionPosExpanded ||
         _taskKind != LCOrbitPetMotionTaskIdle || _sleepStage != LCOrbitPetMotionSleepAwake ||
         !name.length || [name isEqualToString:@"drag"]) return 0;
-    NSArray *files = _snapshot.reactionFiles[name];
+    NSArray *files = _snapshot.reactionFiles[name] ?: _snapshot.states[name];
     if (!files.count) return 0;
-    [self _bumpGeneration];
-    _visualFile = files[arc4random_uniform((uint32_t)files.count)];
-    NSString *candidate = _onLeft ? (_snapshot.mirroredFiles[_visualFile] ?: _visualFile) : _visualFile;
-    if (_assetReadyLookup && !_assetReadyLookup(candidate)) {
-        _requestedFile = _visualFile;
-        _visualFile = nil;
-        return 0;
+    NSUInteger start = arc4random_uniform((uint32_t)files.count);
+    NSString *selected = nil;
+    for (NSUInteger index = 0; index < files.count; index++) {
+        NSString *file = files[(start + index) % files.count];
+        if ([self _canDisplayFile:file]) {
+            selected = file;
+            break;
+        }
     }
-    _reactionDurationMs = _snapshot.reactionDurationsMs[name].doubleValue;
+    if (!selected) return 0;
+    [self _bumpGeneration];
+    _visualFile = selected;
+    NSString *candidate = _onLeft ? (_snapshot.mirroredFiles[_visualFile] ?: _visualFile) : _visualFile;
+    _reactionDurationMs = (_snapshot.reactionDurationsMs[name] ?: _snapshot.autoReturnMs[name]).doubleValue;
     if (_reactionDurationMs <= 0) {
         _reactionDurationMs = [self _clipOneShotDurationMsForFile:candidate fallbackMs:3000];
     }
@@ -1067,6 +1078,7 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
 - (void)replaceSnapshot:(LCOrbitPetMotionSnapshot *)snapshot nowMs:(double)nowMs {
     if (!snapshot) return;
     _snapshot = snapshot;
+    _lastActivityFile = nil;
     [self _bumpGeneration];
     _lastInteractMs = nowMs;
     _stageMoveStartMs = 0; _stageMoveEndMs = 0; _clipEndMs = 0;
@@ -1264,7 +1276,7 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
         return [self expandFromMiniAtMs:nowMs];
     }
     [self _bumpGeneration];
-    [self _wakeIfSleepingAtMs:nowMs playWake:NO];
+    [self _wakeIfSleepingAtMs:nowMs playWake:YES];
     [self _scheduleDockFromMs:nowMs];
     if (outOpenSettings) *outOpenSettings = YES;
     return [self currentDecisionAtMs:nowMs];
@@ -1452,7 +1464,8 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
     if ([_activityFrequency isEqualToString:@"medium"]) {
         return first ? 20000 + arc4random_uniform(10000) : 60000 + arc4random_uniform(40000);
     }
-    return first ? 12000 + arc4random_uniform(6000) : 30000 + arc4random_uniform(20000);
+    if (_positionStage == LCOrbitPetMotionPosDocked) return 6000 + arc4random_uniform(6000);
+    return first ? 2000 + arc4random_uniform(2000) : 5000 + arc4random_uniform(5000);
 }
 
 - (void)_updateIdleVisualAtMs:(double)nowMs {
@@ -1473,17 +1486,34 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
         _activityAtMs = nowMs + [self _activityDelayMsFirst:reaction];
     }
     NSArray *states = docked ? _snapshot.miniActivityStates : _snapshot.activityStates;
-    if (!states.count) return;
+    NSArray *idleAnimations = docked ? nil : _snapshot.idleAnimations;
+    if (!states.count && !idleAnimations.count) return;
     if (!_activityAtMs) _activityAtMs = nowMs + [self _activityDelayMsFirst:YES];
     if (nowMs < _activityAtMs) return;
 
-    NSString *state = states[arc4random_uniform((uint32_t)states.count)];
-    NSArray *files = (docked ? _snapshot.miniStates : _snapshot.states)[state];
+    NSMutableDictionary<NSString *, NSNumber *> *choices = [NSMutableDictionary dictionary];
+    for (NSString *state in states) {
+        NSNumber *duration = (docked ? _snapshot.miniAutoReturnMs : _snapshot.autoReturnMs)[state];
+        for (NSString *file in (docked ? _snapshot.miniStates : _snapshot.states)[state]) {
+            if ([self _canDisplayFile:file]) choices[file] = duration ?: @0;
+        }
+    }
+    for (NSDictionary *animation in idleAnimations) {
+        if ([self _canDisplayFile:animation[@"file"]]) choices[animation[@"file"]] = animation[@"duration"];
+    }
+    NSString *rest = [_snapshot primaryFileForState:docked ? @"mini-idle" : @"idle" mini:docked];
+    if (rest) [choices removeObjectForKey:rest];
+    if (choices.count > 1 && _lastActivityFile) [choices removeObjectForKey:_lastActivityFile];
+    if (!choices.count) {
+        _activityAtMs = 0;
+        return;
+    }
+    NSString *selected = choices.allKeys[arc4random_uniform((uint32_t)choices.count)];
     [self _bumpGeneration];
-    _visualFile = files[arc4random_uniform((uint32_t)files.count)];
-    double base = (docked ? _snapshot.miniAutoReturnMs : _snapshot.autoReturnMs)[state].doubleValue;
-    double duration = round((base > 0 ? base : 3000) * (0.85 + arc4random_uniform(3000) / 10000.0));
-    _visualEndMs = nowMs + fmin(8000, fmax(2000, duration));
+    _lastActivityFile = _visualFile = selected;
+    double duration = choices[selected].doubleValue;
+    if (duration <= 0) duration = [self _clipOneShotDurationMsForFile:selected fallbackMs:3000];
+    _visualEndMs = nowMs + fmin(8000, fmax(300, duration));
 }
 
 - (LCOrbitPetMotionDisplayDecision *)setChecking:(BOOL)checking nowMs:(double)nowMs {
@@ -1655,12 +1685,13 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
         double idleElapsed = nowMs - _lastInteractMs;
         if (![self _isMiniPosition]) {
             if (_sleepStage == LCOrbitPetMotionSleepAwake && _snapshot.mouseIdleTimeoutMs > 0 &&
-                idleElapsed >= _snapshot.mouseIdleTimeoutMs) {
+                idleElapsed >= _snapshot.mouseIdleTimeoutMs &&
+                ([_snapshot primaryFileForState:@"yawning" mini:NO] || [_snapshot primaryFileForState:@"dozing" mini:NO])) {
                 if ([_snapshot primaryFileForState:@"yawning" mini:NO]) {
                     [self _bumpGeneration];
                     _sleepStage = LCOrbitPetMotionSleepYawning;
                     _sleepStageEndMs = nowMs + (_snapshot.yawnDurationMs > 0 ? _snapshot.yawnDurationMs : 5000.0);
-                } else if ([_snapshot primaryFileForState:@"dozing" mini:NO]) {
+                } else {
                     [self _bumpGeneration];
                     _sleepStage = LCOrbitPetMotionSleepDozing;
                 }
@@ -1742,7 +1773,8 @@ typedef NS_ENUM(NSInteger, LCOrbitPetMotionSleepStage) {
 
     if (_positionStage == LCOrbitPetMotionPosDragging) {
         logical = @"drag";
-        origFile = _snapshot.dragReactionFile ?: [_snapshot primaryFileForState:@"idle" mini:NO];
+        origFile = _snapshot.dragReactionFile ?: [_snapshot primaryFileForState:@"working" mini:NO]
+            ?: [_snapshot primaryFileForState:@"idle" mini:NO];
     } else if (_positionStage == LCOrbitPetMotionPosCrabwalk) {
         logical = @"mini-crabwalk";
         origFile = [_snapshot primaryFileForState:@"mini-crabwalk" mini:YES] ?: [_snapshot primaryFileForState:@"idle" mini:NO];
@@ -1910,7 +1942,10 @@ static LCOrbitPetMotionSnapshot *LCOrbitMotionCodexSnapshot(NSDictionary *pet) {
         @"mini-peek":@[LCOrbitCodexRowToken(3)], @"mini-sleep":@[LCOrbitCodexRowToken(0)]};
     NSDictionary *root = @{@"schemaVersion":@1, @"name":pet[@"displayName"], @"version":[pet[@"spriteVersionNumber"] stringValue],
         @"author":@"Codex Pets", @"license":(@"作者及使用条款请查看 codex-pets.net 上的作品页面。"),
-        @"viewBox":box, @"states":states, @"reactions":@{@"drag":@{@"file":LCOrbitCodexRowToken(1)}},
+        @"viewBox":box, @"states":states, @"reactions":@{
+            @"drag":@{@"file":LCOrbitCodexRowToken(1)},
+            @"clickLeft":@{@"file":LCOrbitCodexRowToken(3)},
+            @"clickRight":@{@"file":LCOrbitCodexRowToken(4)}},
         @"layout":@{@"contentBox":box}, @"miniMode":@{@"supported":@YES,@"offsetRatio":@0.6,@"viewBox":box,@"states":mini}};
     LCOrbitPetMotionSnapshot *snapshot = [LCOrbitPetMotionSnapshot snapshotWithThemeId:pet[@"id"]
         jsonData:[NSJSONSerialization dataWithJSONObject:root options:0 error:NULL] error:NULL];

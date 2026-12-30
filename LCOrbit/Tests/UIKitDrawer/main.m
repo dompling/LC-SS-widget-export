@@ -49,6 +49,7 @@
 - (void)persistAppsScroll;
 - (void)draw;
 - (void)drawOrb;
+- (void)hold:(UILongPressGestureRecognizer *)gesture;
 - (void)managePage:(UIStackView *)stack;
 - (void)toggle;
 - (void)completeDrawerMorphNow;
@@ -2090,14 +2091,12 @@ static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
         CFTimeInterval now = CACurrentMediaTime();
         [pet _stepAtTime:now+11];
         Check(@"pet-docks-outside-left", pet.onLeft && fabs(manager.orb.center.x + size*.1) < .01, nil);
-        [manager.orb sendActionsForControlEvents:UIControlEventTouchDown];
-        [manager.orb sendActionsForControlEvents:UIControlEventTouchUpInside];
-        Check(@"pet-docked-tap-stays-hidden", !manager.isOpen && pet.position == LCOrbitPetPositionDocked && manager.orb.center.x < 0, nil);
+        Check(@"pet-docked-tap-requests-menu", [pet activatePetAtPoint:CGPointZero] &&
+              pet.position == LCOrbitPetPositionDocked && manager.orb.center.x < 0, nil);
         [pet _stepAtTime:now+17];
         Check(@"pet-peeks-left", fabs(manager.orb.center.x-size*.35) < .01, nil);
-        [manager.orb sendActionsForControlEvents:UIControlEventTouchDown];
-        [manager.orb sendActionsForControlEvents:UIControlEventTouchUpInside];
-        Check(@"pet-peeking-tap-keeps-timer", !manager.isOpen && pet.position == LCOrbitPetPositionPeeking && fabs(manager.orb.center.x-size*.35) < .01, nil);
+        Check(@"pet-peeking-tap-keeps-timer", [pet activatePetAtPoint:CGPointZero] &&
+              pet.position == LCOrbitPetPositionPeeking && fabs(manager.orb.center.x-size*.35) < .01, nil);
         FixturePan *pan = [FixturePan new];
         pan.fixtureState = UIGestureRecognizerStateBegan;
         [manager pan:pan];
@@ -2114,6 +2113,8 @@ static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
         [pet _stepAtTime:now+19];
         Check(@"pet-retracts-right", fabs(manager.orb.center.x-width-size*.1) < .01, nil);
         manager.overlayView.bounds = CGRectMake(12,0,width-60,view.bounds.size.height);
+        [manager.orb removeFromSuperview];
+        manager.orb = nil;
         [manager drawOrb];
         pet = [manager valueForKey:@"beadPet"];
         CGFloat right = CGRectGetMaxX(manager.overlayView.bounds);
@@ -2127,8 +2128,57 @@ static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
         [previewPet _stepAtTime:now+11];
         Check(@"settings-preview-docks-right", fabs(preview.center.x-width-size*.1) < .01, nil);
     }];
-    [manager.overlayView removeFromSuperview];
+    NSMutableDictionary *animated = theme.mutableCopy;
+    for (NSString *name in @[@"wave.png", @"jump.png", @"drag.png"])
+        [png writeToFile:[assets stringByAppendingPathComponent:name] atomically:YES];
+    animated[@"miniMode"] = @{@"supported":@NO};
+    animated[@"states"] = @{@"idle":@[@"idle.png"], @"attention":@[@"jump.png"], @"waking":@[@"wave.png"]};
+    animated[@"reactions"] = @{@"clickLeft":@{@"file":@"wave.png"}, @"clickRight":@{@"file":@"jump.png"},
+                               @"drag":@{@"file":@"drag.png"}};
+    [[NSJSONSerialization dataWithJSONObject:animated options:0 error:NULL]
+        writeToFile:[petFolder stringByAppendingPathComponent:@"theme.json"] atomically:YES];
     [runtime selectInstalledPet:nil enableBeadForm:NO];
+    [runtime selectInstalledPet:[LCOrbitPetStore inspectFolderAtPath:petFolder] enableBeadForm:YES];
+    LCOrbitPetBeadView *sprite = [manager valueForKey:@"beadPet"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        NSString *(^asset)(void) = ^{ return (NSString *)[sprite valueForKeyPath:@"lastDecision.actualFile"]; };
+        Check(@"pet-static-keeps-deadline", sprite.usesThemeMotion && [sprite valueForKey:@"motionDeadline"] &&
+              ![sprite valueForKey:@"displayLink"], nil);
+        Check(@"pet-left-click", [sprite activatePetAtPoint:CGPointZero] && [asset() isEqual:@"wave.png"], asset());
+        Check(@"pet-right-click", [sprite activatePetAtPoint:CGPointMake(manager.orb.bounds.size.width,0)] &&
+              [asset() isEqual:@"jump.png"], asset());
+        sprite.menuPresented = YES;
+        Check(@"pet-menu-keeps-click", [asset() isEqual:@"jump.png"], asset());
+        sprite.menuPresented = NO;
+        Check(@"pet-menu-close-feedback", [asset() isEqual:@"wave.png"], asset());
+        FixtureLongPress *hold = [FixtureLongPress new];
+        [manager.orb addGestureRecognizer:hold];
+        hold.fixtureState = UIGestureRecognizerStateBegan;
+        [manager hold:hold];
+        Check(@"pet-hold-feedback", [asset() isEqual:@"jump.png"], asset());
+        hold.fixtureState = UIGestureRecognizerStateEnded;
+        [manager hold:hold];
+        FixturePan *drag = [FixturePan new];
+        [manager.orb addGestureRecognizer:drag];
+        drag.fixtureState = UIGestureRecognizerStateBegan;
+        [manager pan:drag];
+        Check(@"pet-drag-priority", [asset() isEqual:@"drag.png"], asset());
+        UIImageView *image = [sprite valueForKey:@"spriteView"];
+        drag.fixtureState = UIGestureRecognizerStateChanged;
+        drag.fixtureTranslation = CGPointMake(-30,0);
+        [manager pan:drag];
+        Check(@"pet-turns-left", image.transform.a < 0, nil);
+        drag.fixtureTranslation = CGPointMake(-15,0);
+        [manager pan:drag];
+        Check(@"pet-turns-right", image.transform.a > 0, nil);
+        drag.fixtureState = UIGestureRecognizerStateEnded;
+        [manager pan:drag];
+        Check(@"pet-land-feedback", [asset() isEqual:@"jump.png"], asset());
+        [manager.orb sendActionsForControlEvents:UIControlEventTouchUpInside];
+        Check(@"pet-tap-opens-menu", manager.isOpen, nil);
+        [manager.overlayView removeFromSuperview];
+        [runtime selectInstalledPet:nil enableBeadForm:NO];
+    });
 }
 
 @interface LCAppBannerRootView : UIView

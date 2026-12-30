@@ -1,4 +1,5 @@
 #import "LCOrbitPetRuntime.h"
+#import "LCOrbitPetMotion.h"
 #import "LCOrbitSettingsPolicy.h"
 #import "LCOrbitHost.h"
 #import "LCOrbitStorage.h"
@@ -18,9 +19,63 @@
 + (BOOL)isSupportedGuest { return NO; }
 @end
 
+static void CheckMotion(void) {
+    LCOrbitPetMotionSnapshot *snapshot = LCOrbitMotionCodexSnapshot(@{@"id":@"otter", @"displayName":@"Otter", @"spriteVersionNumber":@1});
+    assert(snapshot);
+    LCOrbitPetMotionStateMachine *motion = [[LCOrbitPetMotionStateMachine alloc] initWithSnapshot:snapshot nowMs:0];
+    motion.dockDelayMs = 0;
+    double start = [motion endDragToLeft:NO alreadyNearEdge:NO nowMs:0].nextDeadlineMs;
+    assert(start >= 2000 && start <= 4000);
+    LCOrbitPetMotionDisplayDecision *first = [motion advanceToMs:start];
+    assert(![first.actualFile isEqual:LCOrbitCodexRowToken(0)]);
+    double end = first.nextDeadlineMs;
+    double next = [motion advanceToMs:end].nextDeadlineMs;
+    assert(next-end >= 5000 && next-end <= 10000);
+    assert(![[motion advanceToMs:next].actualFile isEqual:first.actualFile]);
+    assert([motion playReaction:@"clickLeft"] > 0);
+    assert([[motion currentDecisionAtMs:next].actualFile isEqual:LCOrbitCodexRowToken(3)]);
+    assert([motion playReaction:@"clickRight"] > 0);
+    assert([[motion currentDecisionAtMs:next].actualFile isEqual:LCOrbitCodexRowToken(4)]);
+    assert([[motion beginDragOnLeft:NO nowMs:next+1].actualFile isEqual:LCOrbitCodexRowToken(1)]);
+    assert([motion playReaction:@"clickLeft"] == 0);
+    [motion endDragAtCenterX:100 nearEdge:NO nowMs:next+2];
+    assert([motion enterBackgroundAtMs:next+3].nextDeadlineMs == 0);
+    assert([motion playReaction:@"clickRight"] == 0);
+    [motion enterForegroundAtMs:next+4 isChecking:NO];
+    double mini = [motion dockOnEnterAtMs:next+5].nextDeadlineMs-next-5;
+    assert(mini >= 6000 && mini <= 12000);
+    motion.periodicPeekEnabled = YES;
+    motion.periodicPeekIntervalMs = 5000;
+    assert([motion dockOnEnterAtMs:20000].nextDeadlineMs == 25000);
+    assert([motion advanceToMs:25000].positionStage != LCOrbitPetMotionPosDocked);
+    [motion endDragAtCenterX:150 nearEdge:NO nowMs:30000];
+    assert([motion advanceToMs:90000].sleepStage == LCOrbitPetMotionSleepSleeping);
+    BOOL open = NO;
+    assert([motion tapAtMs:90001 didOpenSettings:&open].sleepStage == LCOrbitPetMotionSleepWaking && open);
+    assert([motion playReaction:@"clickRight"] == 0);
+    assert([motion advanceToMs:96000].sleepStage == LCOrbitPetMotionSleepAwake);
+
+    NSDictionary *theme = @{@"schemaVersion":@1, @"version":@"1", @"author":@"test",
+        @"viewBox":@{@"x":@0, @"y":@0, @"width":@32, @"height":@32},
+        @"states":@{@"idle":@[@"idle.png"]},
+        @"idleAnimations":@[@{@"file":@"wave.png", @"duration":@1250}, @{@"file":@"missing.png"}]};
+    snapshot = [LCOrbitPetMotionSnapshot localSnapshotWithData:[NSJSONSerialization dataWithJSONObject:theme options:0 error:NULL]
+                                                  folderName:@"otter"];
+    motion = [[LCOrbitPetMotionStateMachine alloc] initWithSnapshot:snapshot nowMs:0];
+    motion.assetReadyLookup = ^BOOL(NSString *file) { return ![file isEqual:@"missing.png"]; };
+    motion.dockDelayMs = 10000;
+    start = [motion endDragToLeft:YES alreadyNearEdge:YES nowMs:0].nextDeadlineMs;
+    assert(start >= 2000 && start <= 4000);
+    first = [motion advanceToMs:start];
+    assert([first.actualFile isEqual:@"wave.png"] && first.nextDeadlineMs == start+1250);
+    assert([[motion advanceToMs:start+1250].actualFile isEqual:@"idle.png"]);
+    assert([motion advanceToMs:10000].miniMode);
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc == 2);
+        CheckMotion();
         NSString *root = @(argv[1]);
         setenv("LC_HOME_PATH", argv[1], 1);
         NSString *folder = [root stringByAppendingPathComponent:@"otter"];

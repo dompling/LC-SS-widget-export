@@ -25,12 +25,14 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     LCOrbitPetMotionStateMachine *_motion;
     LCOrbitPetMotionDisplayDecision *_lastDecision;
     CGPoint _dragStartCenter;
+    CGFloat _lastDragX;
     CGPoint _menuCenter;
     BOOL _loopMotion;
     NSTimer *_motionDeadline;
     NSUInteger _motionLoadGen;
     NSString *_pendingClipToken;
     BOOL _loadingClip;
+    BOOL _inBackground;
 }
 
 + (CGFloat)preferredCapSideForCurrentPetSize {
@@ -175,6 +177,8 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     if (!samePet || !_motion) [self loadMotionForPet:pet];
     _currentClip = nil;
     _currentAssetToken = nil;
+    _pendingClipToken = nil;
+    _loadingClip = NO;
     _currentFrameIndex = NSNotFound;
     if (!pet) {
         _spriteView.image = nil;
@@ -189,15 +193,18 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
 
 - (void)_updateLinkRunning {
     BOOL staticClip = (_motion != nil && _currentClip != nil && _currentClip.frameCount <= 1);
-    BOOL shouldRun = (self.window != nil && !self.hidden && _machine.pet != nil && !staticClip && self.alpha > 0.01);
+    BOOL shouldRun = (self.window != nil && !self.hidden && !_inBackground && _machine.pet != nil && !staticClip && self.alpha > 0.01);
     if (shouldRun && !_displayLink) {
         _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(_onDisplayLink:)];
         if (@available(iOS 15.0, *)) {
             _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(12, 30, 24);
         }
         [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    } else if (!shouldRun && _displayLink) {
+    } else if (self.hidden || _inBackground || !self.window) {
         [self _stopLink];
+    } else if (!shouldRun && _displayLink) {
+        [_displayLink invalidate];
+        _displayLink = nil;
     }
 }
 
@@ -238,6 +245,15 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
 
 - (BOOL)usesThemeMotion { return _motion != nil; }
 
+- (void)playFeedback:(NSArray<NSString *> *)actions {
+    if (!_motion || _inBackground || self.hidden || !self.window || UIAccessibilityIsReduceMotionEnabled()) return;
+    for (NSString *action in actions) {
+        if ([_motion playReaction:action] <= 0) continue;
+        [self applyMotion:[_motion currentDecisionAtMs:CACurrentMediaTime()*1000]];
+        return;
+    }
+}
+
 - (void)setMenuPresented:(BOOL)presented {
     if (_menuPresented == presented) return;
     _menuPresented = presented;
@@ -255,6 +271,7 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     }
     if (!_motion) [_machine resetTimersAtMs:CACurrentMediaTime()*1000];
     [self syncMotion];
+    if (!presented) [self playFeedback:@[@"waking", @"clickLeft", @"attention"]];
 }
 
 - (void)loadMotionForPet:(LCOrbitInstalledPet *)pet {
@@ -292,6 +309,11 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
                 if (!file.length) return 0;
                 NSNumber *cachedDur = durations[file];
                 if (cachedDur) return cachedDur.doubleValue;
+                NSInteger row = pet.spriteVersion ? LCOrbitCodexRowFromToken(file) : -1;
+                if (row >= 0) {
+                    durations[file] = [LCOrbitCodexRowDelaysMs(row) valueForKeyPath:@"@sum.self"];
+                    return durations[file].doubleValue;
+                }
                 LCOrbitPetClip *clip = [LCOrbitPetClip cachedClipForPet:pet assetToken:file maxPixelSize:128];
                 if (clip) {
                     durations[file] = @(clip.totalDurationMs);
@@ -306,11 +328,13 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
                 }
                 return 0;
             };
+            if (self->_inBackground) [motion enterBackgroundAtMs:CACurrentMediaTime()*1000];
             self->_motion = motion;
             self.autoresizingMask = UIViewAutoresizingNone;
             self->_spriteView.contentMode = UIViewContentModeScaleAspectFit;
             [self setNeedsLayout];
             [self syncMotion];
+            if (!self->_machine.hideDelaySec) [self playFeedback:@[@"waking", @"clickLeft"]];
             [self _stepAtTime:CACurrentMediaTime()];
             [self _updateLinkRunning];
         });
@@ -319,7 +343,7 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
 
 - (void)syncMotion {
     UIView *host = self.superview.superview;
-    if (!_motion || !host || self.hidden || !self.window || CGRectIsEmpty(host.bounds)) return;
+    if (!_motion || !host || self.hidden || _inBackground || !self.window || CGRectIsEmpty(host.bounds)) return;
     _motion.windowBounds = host.bounds;
     _motion.leftEdge = CGRectGetMinX(host.bounds);
     _motion.rightEdge = CGRectGetMaxX(host.bounds);
@@ -454,15 +478,17 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
         body.center = curCenter;
         body.alpha = 1.0;
         _dragStartCenter = curCenter;
+        _lastDragX = 0;
         LCOrbitPetMotionDisplayDecision *dec = [_motion beginDragOnLeft:(curCenter.x < CGRectGetMidX(host.bounds)) nowMs:now];
         [self applyMotion:dec];
     } else if (gr.state == UIGestureRecognizerStateChanged) {
         CGPoint t = [gr translationInView:host];
         body.center = CGPointMake(MIN(MAX(_dragStartCenter.x + t.x, CGRectGetMinX(host.bounds)+10), CGRectGetMaxX(host.bounds)-10),
                                   MIN(MAX(_dragStartCenter.y + t.y, CGRectGetMinY(host.bounds)+50), CGRectGetMaxY(host.bounds)-50));
-        BOOL curLeft = body.center.x < CGRectGetMidX(host.bounds);
-        if (_spriteView) {
-            CGAffineTransform tf = curLeft ? CGAffineTransformMakeScale(-1.0, 1.0) : CGAffineTransformIdentity;
+        CGFloat delta = t.x - _lastDragX;
+        if (fabs(delta) >= 3) {
+            _lastDragX = t.x;
+            CGAffineTransform tf = delta < 0 ? CGAffineTransformMakeScale(-1.0, 1.0) : CGAffineTransformIdentity;
             if (!CGAffineTransformEqualToTransform(_spriteView.transform, tf)) _spriteView.transform = tf;
         }
     } else if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
@@ -491,11 +517,17 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
             body.alpha = 1.0;
         } completion:nil];
         [self applyMotion:dec];
+        if (gr.state == UIGestureRecognizerStateEnded)
+            [self playFeedback:@[@"happy", @"attention", @"clickRight", @"waking"]];
     }
 }
 
 - (void)setPeekHeld:(BOOL)held {
     if (_dragging) return;
+    if (held && _motion.positionStage == LCOrbitPetMotionPosExpanded) {
+        [self playFeedback:@[@"attention", @"clickRight", @"waking"]];
+        return;
+    }
     double now = CACurrentMediaTime()*1000;
     [self applyMotion:held ? [_motion beginHoldPeekAtMs:now] : [_motion endHoldPeekAtMs:now]];
 }
@@ -507,23 +539,23 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
     [self applyMotion:[_motion tapAtMs:now didOpenSettings:&open]];
     if (open) {
         NSString *reaction = point.x < CGRectGetMidX(self.superview.bounds) ? @"clickLeft" : @"clickRight";
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!self.window || self.hidden) return;
-            [self->_motion playReaction:reaction];
-            [self applyMotion:[self->_motion currentDecisionAtMs:CACurrentMediaTime()*1000]];
-        });
+        [self playFeedback:@[reaction, @"attention", @"waking", @"clickLeft", @"clickRight"]];
     }
     return open;
 }
 
 - (void)petBackground:(NSNotification *)note {
+    _inBackground = YES;
     [self _stopLink];
     if (_lastDecision) _lastDecision = [_motion enterBackgroundAtMs:CACurrentMediaTime()*1000];
 }
 
 - (void)petForeground:(NSNotification *)note {
-    if (_lastDecision) [_motion enterForegroundAtMs:CACurrentMediaTime()*1000 isChecking:NO];
+    BOOL returning = _inBackground;
+    _inBackground = NO;
+    if (returning) [_motion enterForegroundAtMs:CACurrentMediaTime()*1000 isChecking:NO];
     [self syncMotion];
+    if (returning) [self playFeedback:@[@"waking", @"clickLeft", @"attention"]];
     [self _updateLinkRunning];
 }
 
@@ -564,6 +596,10 @@ static NSInteger ReadStoredPetInt(NSString *key, NSInteger fallback) {
 
 - (void)displayAsset:(NSString *)token loop:(BOOL)loop size:(CGFloat)size atTime:(CFTimeInterval)nowSec {
     if (!token.length) return;
+    if (_loadingClip && [token isEqualToString:_currentAssetToken]) {
+        _pendingClipToken = nil;
+        _loadingClip = NO;
+    }
     CGFloat scale = UIScreen.mainScreen.scale ?: 2.0;
     CGFloat px = _motion ? MAX(192, MIN(480, size * scale)) : MAX(144, MAX(CGRectGetWidth(self.bounds), size) * scale);
     if (![token isEqualToString:_currentAssetToken]) {

@@ -3009,7 +3009,7 @@ static NSInteger FMUpdateIntervalHours(void) {
 - (void)hold:(UILongPressGestureRecognizer *)gesture {
     if(gesture.view==self.orb && self.beadPet.usesThemeMotion) {
         if(gesture.state==UIGestureRecognizerStateBegan) {
-            if(self.beadPet.position!=LCOrbitPetPositionVisible) [self.beadPet setPeekHeld:YES];
+            [self.beadPet setPeekHeld:YES];
             NSUInteger generation=++_petHoldGeneration;
             __weak typeof(self) weakSelf=self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.33*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
