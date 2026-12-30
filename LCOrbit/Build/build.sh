@@ -52,7 +52,7 @@ mkdir -p "$(dirname "$OUT")"
 xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -fobjc-arc -O2 \
     -dynamiclib -framework Foundation -framework UIKit -framework QuartzCore \
     -framework ImageIO -framework UniformTypeIdentifiers -lcompression -lz \
-    -framework CoreGraphics -framework Security -framework UserNotifications -install_name '@rpath/LCFloatingMenu.dylib' \
+    -framework CoreGraphics -framework Security -framework UserNotifications -framework AVFoundation -install_name '@rpath/LCFloatingMenu.dylib' \
     "$ROOT/LCOrbit/Core/LCOrbitCore.m" \
     "$ROOT/LCOrbit/Core/LCOrbitHost.m" \
     "$ROOT/LCOrbit/Core/LCOrbitGuestUIKitDiagnostics.m" \
@@ -90,6 +90,7 @@ xcrun clang "$BUILD_COMMIT_FLAG" -arch arm64 -isysroot "$SDK" -miphoneos-version
     "$ROOT/LCOrbit/Core/LCOrbitPetStoreVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitPetGalleryVC.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateSettingsVC.m" \
+    "$ROOT/LCOrbit/Core/LCOrbitKeepAlive.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateEngine.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateInstall.m" \
     "$ROOT/LCOrbit/Core/LCOrbitUpdateSearch.m" \

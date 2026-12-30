@@ -27,6 +27,7 @@
 #import "../LCOrbit/Core/LCOrbitPetBeadView.h"
 #import "../LCOrbit/Core/LCOrbitMigration.h"
 #import "../LCOrbit/Core/LCOrbitUpdateSettingsVC.h"
+#import "../LCOrbit/Core/LCOrbitKeepAlive.h"
 #import "../LCOrbit/Core/LCOrbitBackupCenterVC.h"
 #import "../LCOrbit/Core/LCOrbitAppDetailVC.h"
 #import "../LCOrbit/Core/LCOrbitUpdateEngine.h"
@@ -6942,6 +6943,11 @@ static UIImage *FMCreateWinterSnowImage(FMSnowflakeStyle style) {
     if(sw.tag==27) {
         FMLog(@"adaptive-active-preview-only",sw.isOn?@"on":@"off");
     }
+    if(sw.tag==28) {
+        // 「后台保活」开关：同时管多任务窗口保活和音频保活（防系统回收）。
+        [LCOrbitKeepAlive sync];
+        FMLog(@"keep-alive",sw.isOn?@"on":@"off");
+    }
     if(sw.tag==23) {
         [self syncScreenAwakeState];
         FMLog(@"keep-screen-awake",sw.isOn?@"on":@"off");
@@ -8236,6 +8242,11 @@ static BOOL sHasAttemptedAutoLaunch=NO;
 - (instancetype)initWithSection:(NSString *)key {
     if((self=[super initWithNibName:nil bundle:nil])) _sectionKey=[key copy];
     return self;
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 从子页返回时刷新副标题（如「音频保活」的已开启/未开启）。
+    [self rebuild];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -9728,6 +9739,9 @@ static UIView *FMDockCard(UIStackView *rows) {
 - (void)orbitDidStartWithContext:(LCOrbitContext *)context {
     [[FMManager shared] invalidatePendingLaunch];
     [FMManager shared].orbitContext=context;
+    // 后台音频保活：宿主与每个 Guest 进程各播各的（进程分开，宿主的保活管不到 Guest）。
+    // 与 multitaskKeepAlive（切后台隐藏多任务窗口）是两回事，互不影响。
+    [LCOrbitKeepAlive start];
     BOOL hostUI=FMHostUI();
     if(hostUI) {
         if([LCOrbitMultitask isEnabled]) {
