@@ -105,7 +105,10 @@ static void ScheduleToolbar(UINavigationBar *bar) {
 @implementation LCOrbitQueueBarObserver
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     (void)path; (void)change; (void)context;
-    if (object == self.bar.topItem) ScheduleToolbar(self.bar);
+    if (object == self.bar.topItem) {
+        if ([path isEqual:@"leftBarButtonItems"]) [LCOrbitUpdateInstall observeAppsToolbar:self.bar];
+        else ScheduleToolbar(self.bar);
+    }
 }
 @end
 
@@ -169,9 +172,11 @@ static void UpdateToolbar(UINavigationBar *bar) {
             objc_setAssociatedObject(item, &queueObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [item addObserver:observer forKeyPath:@"trailingItemGroups" options:0 context:NULL];
             [item addObserver:observer forKeyPath:@"rightBarButtonItems" options:0 context:NULL];
+            [item addObserver:observer forKeyPath:@"leftBarButtonItems" options:0 context:NULL];
         }
         observer.bar = bar;
     }
+    [LCOrbitUpdateInstall observeAppsToolbar:bar];
     RefreshQueueButton(bar);
 }
 

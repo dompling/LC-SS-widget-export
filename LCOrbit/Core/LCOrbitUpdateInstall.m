@@ -8,12 +8,65 @@
 #import <UIKit/UIKit.h>
 
 #import "LCOrbitLog.h"
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+extern BOOL OrbitMethodMatches(Class cls, NSString *name, const char *result, NSArray<NSString *> *arguments);
 
 static LCOrbitUpdateQueue *gQueue;
 static LCOrbitUpdateInstallDownload *gDownload;
 static NSMutableDictionary *gTicket;
 static id gObserver;
 static NSUInteger gGeneration;
+static __weak UINavigationBar *appsBar;
+static NSTimer *officialPoll;
+
+typedef void (^OrbitHostCompletion)(bool, NSString *);
+typedef void (^OrbitHostProgress)(NSProgress *);
+
+static BOOL HostInstalling(UINavigationBar *bar) {
+    for (UIBarButtonItem *item in bar.topItem.leftBarButtonItems)
+        if ([item.customView isKindOfClass:UIActivityIndicatorView.class] &&
+            [(UIActivityIndicatorView *)item.customView isAnimating]) return YES;
+    return NO;
+}
+
+static BOOL ObserveOfficialResult(void) {
+    static BOOL installed;
+    if (installed) return YES;
+    Class info = NSClassFromString(@"LCAppInfo");
+    NSString *name = @"patchExecAndSignIfNeedWithCompletionHandler:progressHandler:forceSign:";
+    if (!OrbitMethodMatches(info, name, @encode(void), @[@"@?", @"@?", @(@encode(BOOL))]) ||
+        !OrbitMethodMatches(info, @"bundlePath", @encode(id), @[]) ||
+        !OrbitMethodMatches(info, @"bundleIdentifier", @encode(id), @[])) return NO;
+    SEL selector = NSSelectorFromString(name);
+    Method method = class_getInstanceMethod(info, selector);
+    void (*original)(id, SEL, OrbitHostCompletion, OrbitHostProgress, BOOL) = (void *)method_getImplementation(method);
+    IMP replacement = imp_implementationWithBlock(^(id app, OrbitHostCompletion completion, OrbitHostProgress progress, BOOL force) {
+        NSMutableDictionary *ticket = NSThread.isMainThread ? gTicket : nil;
+        if (!completion || ![ticket[@"official"] boolValue] || ticket[@"signing"]) {
+            original(app, selector, completion, progress, force);
+            return;
+        }
+        NSString *path = ((id (*)(id, SEL))objc_msgSend)(app, NSSelectorFromString(@"bundlePath"));
+        NSString *bundle = ((id (*)(id, SEL))objc_msgSend)(app, NSSelectorFromString(@"bundleIdentifier"));
+        if (![bundle isEqual:ticket[@"bundle"]] ||
+            ![path.stringByResolvingSymlinksInPath isEqual:[ticket[@"target"] stringByResolvingSymlinksInPath]]) {
+            original(app, selector, completion, progress, force);
+            return;
+        }
+        ticket[@"signing"] = @YES;
+        original(app, selector, ^(bool success, NSString *error) {
+            completion(success, error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ticket == gTicket) ticket[@"hostResult"] = @(success);
+            });
+        }, progress, force);
+    });
+    class_replaceMethod(info, selector, replacement, method_getTypeEncoding(method));
+    installed = YES;
+    return YES;
+}
 
 static NSString *IStr(id value) { return [value isKindOfClass:NSString.class] ? value : nil; }
 
@@ -29,12 +82,24 @@ static void IPost(void) {
 
 + (BOOL)busy { return gQueue != nil; }
 
++ (void)observeAppsToolbar:(UINavigationBar *)bar {
+    if (!LCOrbitIsAppsBar(bar)) return;
+    appsBar = bar;
+    if ([gTicket[@"official"] boolValue] && HostInstalling(bar)) gTicket[@"started"] = @YES;
+}
+
 + (LCOrbitUpdateProgress *)progressForBundle:(NSString *)bundleID {
     return bundleID.length ? gQueue.progressByBundleID[bundleID] : nil;
 }
 
 + (void)clearActive {
     ++gGeneration;
+    [officialPoll invalidate];
+    officialPoll = nil;
+    if ([gTicket[@"official"] boolValue]) {
+        NSURL *file = gTicket[@"file"];
+        if (file) [NSFileManager.defaultManager removeItemAtURL:file error:NULL];
+    }
     if (gObserver) [NSNotificationCenter.defaultCenter removeObserver:gObserver];
     gObserver = nil;
     gTicket = nil;
@@ -84,6 +149,36 @@ static void IPost(void) {
     if (update) [self begin:@[update]];
 }
 
++ (void)submitToOfficialHost:(NSMutableDictionary *)ticket start:(NSDate *)start {
+    if (HostInstalling(appsBar)) { [self stop:@"host-busy"]; return; }
+    if (!ObserveOfficialResult()) { [self stop:@"unsupported-host-result"]; return; }
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center postNotificationName:@"InstallAppNotification" object:@{@"url":ticket[@"file"]}];
+    if (ticket != gTicket) return;
+    officialPoll = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        if (ticket != gTicket) { [timer invalidate]; return; }
+        if (HostInstalling(appsBar)) {
+            ticket[@"started"] = @YES;
+            return;
+        }
+        NSNumber *result = ticket[@"hostResult"];
+        if (result && !result.boolValue) { [self stop:@"official-install-failed"]; return; }
+        if (!result) {
+            if (ticket[@"started"] && !ticket[@"signing"]) [self stop:@"official-cancelled-or-not-replaced"];
+            else if (!ticket[@"signing"] && -start.timeIntervalSinceNow > 15) [self stop:@"official-not-accepted"];
+            return;
+        }
+        NSString *path = [ticket[@"target"] stringByAppendingPathComponent:@"LCAppInfo.plist"];
+        NSDate *stamp = [NSDictionary dictionaryWithContentsOfFile:path][@"installationDate"];
+        // LC writes installationDate into a plist, which stores whole seconds;
+        // our start has sub-second precision. Allow 1s so a same-second stamp
+        // is not mistaken for a stale one and skipped forever.
+        if (![stamp isKindOfClass:NSDate.class] || [stamp timeIntervalSinceDate:start] < -1.0) return;
+        ticket[@"status"] = @"installed";
+        [center postNotificationName:@"LCOrbit.InstallResult" object:ticket];
+    }];
+}
+
 + (void)handOff:(NSURL *)file package:(NSDictionary *)package generation:(NSUInteger)generation {
     NSFileManager *files = NSFileManager.defaultManager;
     if (generation != gGeneration) { [files removeItemAtURL:file error:NULL]; return; }
@@ -130,12 +225,18 @@ static void IPost(void) {
         BOOL verified = LCOrbitGridVerified([target isEqual:folder],
             [OrbitPackageVersion(installed) isEqual:version],
             [(installed[@"CFBundleVersion"] ?: @"") isEqual:ticket[@"build"]], replaced);
+        if (!verified && [ticket[@"official"] boolValue]) { [self stop:@"official-verification-failed"]; return; }
         if (verified) [LCOrbitUpdateEngine recordInstalledUpdate:update info:installed];
         [LCOrbitUpdateEngine revalidate];
         [self finish:verified ? @"installed" : @"verification-failed"];
     }];
     [center postNotificationName:@"LCOrbit.InstallRequest" object:ticket];
-    if (![ticket[@"status"] isEqual:@"accepted"]) {
+    if (ticket != gTicket) return;
+    if (!ticket[@"status"]) {
+        ticket[@"official"] = @YES;
+        [self submitToOfficialHost:ticket start:start];
+        if (ticket != gTicket) return;
+    } else if (![ticket[@"status"] isEqual:@"accepted"]) {
         [files removeItemAtURL:file error:NULL];
         [self stop:ticket[@"status"] ?: @"host-unavailable"];
         return;

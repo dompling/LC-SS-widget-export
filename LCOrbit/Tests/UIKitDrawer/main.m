@@ -2142,9 +2142,16 @@ static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
 
 @interface LCAppInfo : NSObject
 @property(nonatomic,strong) UIImage *art;
+@property(nonatomic,copy) NSString *bundlePath;
+@property(nonatomic,copy) NSString *identifier;
+@property(nonatomic,assign) BOOL success;
 @end
 @implementation LCAppInfo
-- (NSString *)bundleIdentifier { return @"test.orbit"; }
+- (NSString *)bundleIdentifier { return self.identifier ?: @"test.orbit"; }
+- (void)patchExecAndSignIfNeedWithCompletionHandler:(void(^)(bool,NSString *))completion
+                                   progressHandler:(void(^)(NSProgress *))progress forceSign:(BOOL)force {
+    completion(self.success, self.success ? nil : @"failed");
+}
 - (UIImage *)iconIsDarkIcon:(BOOL)dark { return self.art; }
 @end
 
@@ -2173,6 +2180,72 @@ static void RunPetAndDetailChecks(UIView *view, NSString *folder) {
 static UIView *UpdateOverlay(UIView *view, NSString *name) {
     for (UIView *child in view.subviews) if ([child isKindOfClass:NSClassFromString(name)]) return child;
     return nil;
+}
+
+static void RunOfficialInstallChecks(NSString *documents, void (^done)(void)) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSMutableDictionary *updates = [NSMutableDictionary dictionary];
+    for (NSString *bundle in @[@"test.first", @"test.second"]) {
+        NSString *folder = [documents stringByAppendingPathComponent:[@"Applications/" stringByAppendingString:
+            [bundle stringByAppendingPathExtension:@"app"]]];
+        [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSDictionary *original = @{@"CFBundleIdentifier":bundle, @"CFBundleVersion":@"1"};
+        [original writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+        NSString *path = [documents stringByAppendingPathComponent:[bundle stringByAppendingPathExtension:@"ipa"]];
+        LCOrbitBackupZipWriter *writer = [[LCOrbitBackupZipWriter alloc] initWithPath:path];
+        NSDictionary *package = @{@"CFBundleIdentifier":bundle, @"CFBundleVersion":@"2"};
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:package format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+        [writer addData:data name:@"Payload/Example.app/Info.plist" mode:0600];
+        [writer finish];
+        updates[bundle] = @{@"bundleId":bundle, @"appName":bundle, @"localVersion":@"1", @"latestVersion":@"2",
+            @"downloadURL":[NSURL fileURLWithPath:path].absoluteString, @"kind":@2};
+    }
+    [LCOrbitStorage setObject:updates forKey:@"updates" module:@"LCOrbit.module.update"];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block NSUInteger count = 0;
+    __block BOOL success = NO;
+    NSMutableArray *submitted = [NSMutableArray array];
+    id observer = [center addObserverForName:@"InstallAppNotification" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        NSURL *file = note.object[@"url"];
+        [submitted addObject:file];
+        NSDictionary *package = [LCOrbitUpdateEngine ipaInfoAtPath:file.path];
+        NSString *bundle = package[@"CFBundleIdentifier"];
+        NSString *folder = [documents stringByAppendingPathComponent:[@"Applications/" stringByAppendingString:
+            [bundle stringByAppendingPathExtension:@"app"]]];
+        count++;
+        Check(@"official-local-url", file.isFileURL && [bundle isEqual:count == 3 ? @"test.second" : @"test.first"], bundle);
+        NSString *old = [folder stringByAppendingFormat:@".old-%lu",(unsigned long)count];
+        [files moveItemAtPath:folder toPath:old error:NULL];
+        [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+        [package writeToFile:[folder stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+        LCAppInfo *info = [LCAppInfo new];
+        info.bundlePath = folder;
+        info.identifier = bundle;
+        info.success = success;
+        [info patchExecAndSignIfNeedWithCompletionHandler:^(bool result, NSString *error) {
+            Check(@"official-result-forwarded", result == success, nil);
+            [@{@"installationDate":NSDate.date} writeToFile:[folder stringByAppendingPathComponent:@"LCAppInfo.plist"] atomically:YES];
+        } progressHandler:nil forceSign:NO];
+    }];
+    [LCOrbitUpdateInstall toggleBatch:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        Check(@"official-failure-stops-batch", count == 1 && !LCOrbitUpdateInstall.busy &&
+            ![LCOrbitStorage objectForKey:@"versionMap" module:@"LCOrbit.module.update"][@"test.first"], @(count));
+        NSString *folder = [documents stringByAppendingPathComponent:@"Applications/test.first.app"];
+        [files removeItemAtPath:folder error:NULL];
+        [files moveItemAtPath:[folder stringByAppendingString:@".old-1"] toPath:folder error:NULL];
+        success = YES;
+        [LCOrbitUpdateInstall toggleBatch:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [center removeObserver:observer];
+            Check(@"official-two-verified-updates", count == 3 && !LCOrbitUpdateInstall.busy &&
+                !LCOrbitUpdateEngine.updates.count, @(count));
+            BOOL removed = YES;
+            for (NSURL *file in submitted) if ([files fileExistsAtPath:file.path]) removed = NO;
+            Check(@"official-temporary-ipa-cleaned", removed && submitted.count == 3, nil);
+            done();
+        });
+    });
 }
 
 static void RunUpdateIntegration(UIView *view) {
@@ -2231,6 +2304,9 @@ static void RunUpdateIntegration(UIView *view) {
     __block NSString *scenario = @"busy";
     __block NSMutableDictionary *cancelledTicket = nil;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block NSUInteger duplicateSubmissions = 0;
+    id duplicateObserver = [center addObserverForName:@"InstallAppNotification" object:nil queue:NSOperationQueue.mainQueue
+        usingBlock:^(NSNotification *note) { duplicateSubmissions++; }];
     id observer = [center addObserverForName:@"LCOrbit.InstallRequest" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         NSMutableDictionary *ticket = note.object;
         if ([scenario isEqual:@"busy"]) {
@@ -2303,14 +2379,18 @@ static void RunUpdateIntegration(UIView *view) {
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 7*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             [center removeObserver:observer];
+            [center removeObserver:duplicateObserver];
+            Check(@"custom-host-never-double-posts", duplicateSubmissions == 0, @(duplicateSubmissions));
             Check(@"single-install", requests == 1 && !LCOrbitUpdateInstall.busy, @(requests));
             Check(@"installed-badge-removed", !LCOrbitHasAppUpdates(), nil);
             Check(@"verified-version-recorded", [[LCOrbitStorage objectForKey:@"versionMap" module:@"LCOrbit.module.update"][@"test.orbit"][@"plist"] isEqual:@"2"], nil);
+            RunOfficialInstallChecks(documents, ^{
             NSUInteger failures = 0;
             for (NSDictionary *result in Results) if (![result[@"passed"] boolValue]) failures++;
             NSDictionary *report = @{@"runtime":UIDevice.currentDevice.systemVersion, @"count":@(Results.count),
                 @"failures":@(failures), @"results":Results};
             [[NSJSONSerialization dataWithJSONObject:report options:0 error:NULL] writeToFile:[EvidencePath stringByAppendingPathComponent:@"result.json"] atomically:YES];
+            });
         });
     });
 }
