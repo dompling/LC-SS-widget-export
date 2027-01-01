@@ -69,6 +69,7 @@ static NSURL *LaunchedURL;
 @end
 NSString *OrbitTestGuestID(void) { return GuestID ?: @"test.host"; }
 NSUserDefaults *OrbitTestDefaults(void) { return Defaults; }
+NSDictionary *OrbitTestGuestInfo(void) { return GuestInfo; }
 
 static void Expect(BOOL ok, NSString *name) {
     Assertions++;
@@ -191,11 +192,16 @@ static void Tap(FMManager *menu, NSDictionary *app) {
 static void TestMenuActions(void) {
     Clear();
     App(YES,@"Current.app",@{},nil);App(YES,@"Next.app",@{},nil);
+    App(YES,@"FirstLaunch.app",@{},nil);
     App(YES,@"JIT.app",@{@"isJITNeeded":@YES},nil);
     App(NO,@"Locked.app",@{@"isLocked":@YES},nil);
     App(YES,@"Hidden.app",@{@"isHidden":@YES},nil);
-    GuestID=@"test.Current.app";GuestInfo=@{@"LCDataUUID":@"Current.app"};SharedGuest=YES;
+    GuestID=@"test.host";GuestInfo=nil;SharedGuest=YES;
     FMManager *menu=[FMManager new];menu.apps=[LCOrbitGuestService installedApps];
+    Tap(menu,Find(menu.apps,YES,@"FirstLaunch.app"));
+    Expect(Launches==1 && Confirmations==0,@"first launch from host skips unnecessary confirmation");
+    Launches=0;Confirmations=0;
+    GuestID=@"test.Current.app";GuestInfo=@{@"LCDataUUID":@"Current.app"};
     Tap(menu,Find(menu.apps,YES,@"Current.app"));
     Expect(Launches==0 && Confirmations==0,@"current app tap does not restart itself or ask to switch");
     Tap(menu,Find(menu.apps,YES,@"JIT.app"));
